@@ -504,8 +504,9 @@ impl Treasury {
                     matches!(usdc.try_transfer(&this, &to, &line.amount), Ok(Ok(())))
                 }
                 Destination::Cctp(domain, mint_recipient) => {
-                    // The recipient gets at least `amount`: the fee budget is
-                    // burned on top and Circle takes its fee from the mint.
+                    // The fee budget is burned on top of `amount` and Circle
+                    // takes its forwarding fee (up to the budget) from the mint,
+                    // so the recipient gets `amount`. Verified on testnet.
                     let burn = line.amount + line.fee;
                     let live_until = env.ledger().sequence() + 100;
                     usdc.approve(&this, &cfg.token_messenger_minter, &burn, &live_until);

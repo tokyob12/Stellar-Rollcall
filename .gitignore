@@ -7,3 +7,4 @@ dist/
 .stellar/
 *.log
 .DS_Store
+test_snapshots/
