@@ -1,32 +1,43 @@
 # Rollcall
 
-**Pay anyone, on any chain, from one Stellar treasury.**
+**Pay the whole team at once. Everyone picks their own chain.**
 
 A company, DAO or grant program keeps its USDC on Stellar. Each person it pays
-signs, once, where they want their money: a Stellar address or an address on
-Base, Arbitrum, Ethereum, OP, Avalanche, Polygon or Unichain. A payout run is
-approved by several people and executed in one Stellar transaction. Stellar
-recipients get a USDC transfer. Everyone else gets native USDC minted on their
-chain through Circle CCTP, with Circle's Forwarding Service submitting the mint,
-so nobody needs gas on the destination chain.
+signs, once, where they want their money: Stellar, Base, Arbitrum, Ethereum, OP,
+Avalanche, Polygon or Unichain. Finance lists names and amounts, approvers sign,
+and one run pays everybody. People on other chains receive native USDC through
+Circle CCTP and need no gas there.
 
-> Status: work in progress for Stellar Hacks: Full Orbit. The contracts, tests
-> and a testnet end-to-end payout are done. The web app is next. Testnet only.
+Nobody but the recipient can say where the money goes, and a stolen key cannot
+quietly redirect a salary.
+
+## Try it
+
+```bash
+./scripts/start.sh
+```
+
+Needs Node 22.12+. No wallet, keys or environment variables. Open
+http://localhost:5199 and choose **Run a test payroll**. In about a minute and a
+half you open a company with its own treasury contract, register three people on
+three chains, approve a payroll, try to steal one person's pay, and watch the
+rest land. Every step is a real testnet transaction, and the final balances are
+read from Base and Arbitrum themselves.
 
 ## Verified on testnet
 
-One `execute` call paid four lines across three chains
-([Stellar tx](https://stellar.expert/explorer/testnet/tx/3fcf3cbea968be893ca53449df531ff0bb83144f80d374b7eeb67b21a4dfa0e8)):
+One `execute` call paid three lines on three chains and refused a fourth
+([Stellar tx](https://stellar.expert/explorer/testnet/tx/8ebf7619e4c6dac1c10a9aea47d8978bad6372576aba8d1c67535e00dbca309e)):
 
 | Line | Destination | Result |
 |---|---|---|
 | 25 USDC | Stellar account | Paid |
-| 10 USDC | Base Sepolia `0x6f49…4b10` | Minted, [Base tx](https://sepolia.basescan.org/tx/0x1ea5ceb7eec33ecedaa6e3bbbbb2e22c42676ad25e84929cee8ce53e16076121) |
-| 7.5 USDC | Arbitrum Sepolia `0xb529…56cb` | Minted, [Arbitrum tx](https://sepolia.arbiscan.io/tx/0xc4c3d920f9c93ad1482c7508dd21142a14c9b244476075644acb437ca9f69c17) |
-| 3 USDC | Stellar account with no USDC trustline | Failed alone; nothing sent, the other lines still paid |
+| 10 USDC | Base Sepolia | Minted, [Base tx](https://sepolia.basescan.org/tx/0xa3df6c88f16dd97a706045f792dadcbf524d3c40429800f89f4c30ccc0f29b4a) |
+| 7.5 USDC | Arbitrum Sepolia | Minted, [Arbitrum tx](https://sepolia.arbiscan.io/tx/0x8dc4002aae65dd07209794a403029d8db7b6eb2e084e96ac84106f517f53e4e0) |
+| 3 USDC | Stellar account with no USDC trustline | Failed alone; nothing sent |
 
-Contracts: Registry `CDV2VBGT2MZBPDC6ML7G7RJHLSU52JWKKWP6TOMP7MMMSAWNC4JGCARA`,
-Treasury `CBSTCLQ6WWS5T3NJJEC6AVJ6UDBONUOW6AP46QH6QNQNSHUI5N3OVWVD`
+Contracts: Registry `CADU4FUXCKCMYXF45UHZ3RHUAQR7MTU6ZFV2ZGFLO5L4N5JRKZFJ5QHO`,
+Treasury `CBZRWRBXS5HVN5CA5BBEF4H3QLQKXD4DDCI43I6676WZKES67DZZ6DH3`
 (see [`deployments/testnet.json`](deployments/testnet.json)).
 
 ## How it works
@@ -37,8 +48,8 @@ Two Soroban contracts:
 calls `set_destination` with their own key. Payers can read it and never write
 it. The first destination is active at once. A change waits for a cooldown
 (10 minutes on the testnet demo, a day or more in production), shows up as a
-public event, and can be cancelled by the owner. A stolen key or a "please pay
-my new wallet" email cannot quietly redirect money.
+public event, and can be cancelled by the owner. Deleting the entry and registering
+again waits for the same cooldown.
 
 **Treasury** (`contracts/treasury`): one per organization.
 
@@ -57,29 +68,45 @@ my new wallet" email cannot quietly redirect money.
    - If a transfer or burn is refused, the line is **Failed** and the rest of
      the run still pays.
 
-Limits: per-run cap, rolling 24-hour limit, runs expire after 7 days, any
-approver can pause, only the admin can resume. The admin cannot move funds;
-every outflow is an approved run.
+Limits: per-run cap, 24-hour limit, runs expire after 7 days, any approver can
+pause, only the admin can resume. Money leaves only through an approved run, but
+the admin can change approvers, limits and code, so it should be a multisig.
 
-## Run it
+Full list of attacks, defenses and tests: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
-Needs Rust with the `wasm32v1-none` target, Stellar CLI 30.0.1+, Node 22+, `jq`.
+**How big a run can be.** Up to 40 people. Stellar allows 16,384 bytes of
+contract events per transaction; on testnet that came to 7 cross-chain lines or
+24 Stellar lines in one transaction. The app splits larger runs by itself.
+
+## Tests and tools
 
 ```bash
-cargo test                       # 35 tests; treasury tests run against Circle's real CCTP wasm
-./scripts/deploy-testnet.sh      # fresh keys, deploy, buy test USDC on the DEX, fund the treasury
-./scripts/demo-payout.sh         # register 4 recipients, propose, approve, execute, follow the mints
+cargo test                            # 37 tests; the treasury runs against Circle's real CCTP wasm
+npm --prefix web ci
+npm --prefix web test                 # 11 unit tests
+npm --prefix web run test:testnet     # the whole flow, theft included, on live testnet
 ```
 
-`demo-payout.sh` writes `deployments/demo-run.json` with the Stellar transaction
-and each destination-chain transaction from Circle's attestation API.
+To deploy your own contracts (Rust with `wasm32v1-none`, Stellar CLI 30.0.1+, jq):
+
+```bash
+./scripts/deploy-testnet.sh           # fresh keys, deploy, buy test USDC on the DEX, fund the treasury
+./scripts/demo-payout.sh              # a run from the command line, followed until it lands
+```
 
 ## What is not done yet
 
-- Web app (recipient sign-up, run builder, live run tracker)
-- Solana destinations (needs the recipient's USDC token account)
-- Manual mint fallback when Circle's forwarder cannot deliver
-- Fuzz tests and a written threat model
+- Testnet only, not audited.
+- The test company's keys are made in the browser and kept in its local storage.
+  They are throwaway testnet keys. Wallets connect through Stellar Wallets Kit;
+  that path opens the wallet picker but has not been tested end to end with a
+  real wallet extension.
+- Payouts have landed on Stellar, Base and Arbitrum. The other five chains are
+  enabled and their USDC and CCTP addresses checked, but no payout was made there.
+- If Circle's delivery is late the app offers to submit the mint from your own
+  EVM wallet. The call is checked against Circle's contract; it has not been
+  needed for a real stuck transfer.
+- No Solana destinations. No fuzz tests. No delay on admin changes.
 
 ## License
 

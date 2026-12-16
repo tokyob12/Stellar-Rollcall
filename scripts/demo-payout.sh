@@ -79,7 +79,8 @@ done
 
 jq -n --arg run "$RUN" --arg tx "$TX" --arg bob "$BOB_EVM" --arg carol "$CAROL_EVM" \
   --argjson iris "$(curl -s "$IRIS/v2/messages/27?transactionHash=$TX")" \
-  '{run_id:$run, stellar_tx:$tx, base_sepolia_recipient:$bob, arbitrum_sepolia_recipient:$carol,
+  --arg a "$ALICE" --arg b "$BOB" --arg c "$CAROL" --arg d "$DAVE" \
+  '{run_id:$run, people:{($a):"Alice",($b):"Bob",($c):"Carol",($d):"Dave"}, stellar_tx:$tx, base_sepolia_recipient:$bob, arbitrum_sepolia_recipient:$carol,
     cctp:[$iris.messages[]? | {domain:.decodedMessage.destinationDomain, status, forwardState, forwardTxHash}]}' \
   > deployments/demo-run.json
 say "Wrote deployments/demo-run.json"
