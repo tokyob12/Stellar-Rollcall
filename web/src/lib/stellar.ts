@@ -18,7 +18,7 @@ import { type Config, type Payment, type Run, type SpendWindow, Client as Treasu
 import { CHAINS } from "./chains";
 import { nextChunk } from "./chunk";
 import type { Destination } from "./destination";
-import { registryErrors, treasuryErrors, explain } from "./errors";
+import { explain, registryErrors, retryRead, treasuryErrors } from "./errors";
 
 export type { Run, Config, SpendWindow, PendingChange };
 export { deployment };
@@ -98,7 +98,7 @@ function unwrap<T>(v: unknown): T {
 
 async function send<T>(errors: Record<number, string>, build: () => Promise<Assembled>): Promise<Sent<T>> {
   try {
-    const tx = await build();
+    const tx = await retryRead(build); // building only simulates
     // A refusal shows up in simulation, before anyone signs. The SDK's own
     // error drops the code, so read it from the simulation.
     if (tx.simulation && "error" in tx.simulation) throw new Error(String(tx.simulation.error));
@@ -117,7 +117,7 @@ async function send<T>(errors: Record<number, string>, build: () => Promise<Asse
 
 export async function getDestination(owner: string): Promise<{ current?: Destination; pending?: PendingChange }> {
   const r = registry();
-  const [d, p] = await Promise.all([r.destination({ owner }), r.pending({ owner })]);
+  const [d, p] = await retryRead(() => Promise.all([r.destination({ owner }), r.pending({ owner })]));
   return { current: d.result ?? undefined, pending: p.result ?? undefined };
 }
 export const setDestination = (s: Signer, destination: Destination) =>
@@ -139,18 +139,14 @@ export interface TreasuryState {
 
 export async function getTreasury(id: string): Promise<TreasuryState> {
   const t = treasury(id);
-  const [config, window, paused, count, balance] = await Promise.all([
-    t.config(),
-    t.spend_window(),
-    t.is_paused(),
-    t.run_count(),
-    usdcBalance(id),
-  ]);
+  const [config, window, paused, count, balance] = await retryRead(() =>
+    Promise.all([t.config(), t.spend_window(), t.is_paused(), t.run_count(), usdcBalance(id)]),
+  );
   return { config: config.result, window: window.result, paused: paused.result, runCount: Number(count.result), balance };
 }
 
 export async function getRun(id: string, runId: number): Promise<Run | undefined> {
-  return (await treasury(id).run({ run_id: BigInt(runId) })).result ?? undefined;
+  return (await retryRead(() => treasury(id).run({ run_id: BigInt(runId) }))).result ?? undefined;
 }
 
 export const propose = (id: string, s: Signer, reference: string, payments: Payment[]) =>
@@ -269,7 +265,7 @@ export async function fundWithFriendbot(address: string): Promise<void> {
 }
 
 async function classic(s: Signer, ops: xdr.Operation[]): Promise<string> {
-  const account = await horizon.loadAccount(s.address);
+  const account = await retryRead(() => horizon.loadAccount(s.address));
   const b = new TransactionBuilder(account, { fee: String(Number(BASE_FEE) * 100), networkPassphrase: PASSPHRASE });
   for (const op of ops) b.addOperation(op);
   const signed = await s.signTransaction(b.setTimeout(120).build().toXDR());
@@ -296,7 +292,7 @@ export async function buyTestUsdc(s: Signer, xlm: number): Promise<bigint> {
       path: [],
     }),
   ]);
-  const a = await horizon.loadAccount(s.address);
+  const a = await retryRead(() => horizon.loadAccount(s.address));
   const line = a.balances.find((b) => "asset_code" in b && b.asset_code === "USDC" && b.asset_issuer === USDC.issuer);
   return line ? BigInt(line.balance.replace(".", "")) : 0n;
 }
@@ -304,7 +300,7 @@ export async function buyTestUsdc(s: Signer, xlm: number): Promise<bigint> {
 /** Sends USDC to an account or contract through the USDC token contract. */
 export async function sendUsdc(s: Signer, to: string, amount: bigint): Promise<string> {
   const { Client } = await import("@stellar/stellar-sdk/contract");
-  const token = await Client.from(options(deployment.usdc, s));
+  const token = await retryRead(() => Client.from(options(deployment.usdc, s)));
   const build = (token as unknown as { transfer(a: object, o: object): Promise<Assembled> }).transfer;
   return (await send<void>({}, () => build({ from: s.address, to, amount }, { fee: MAX_FEE }))).hash;
 }

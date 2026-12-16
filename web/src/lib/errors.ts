@@ -40,11 +40,29 @@ export class ContractError extends Error {
   }
 }
 
+/** The request never got an answer: a dropped connection, not a refusal. */
+export function isNetworkError(e: unknown): boolean {
+  return /fetch failed|failed to fetch|load failed|networkerror|network error|timeout|timed out|ECONN|socket/i.test((e as { message?: string })?.message ?? "");
+}
+
+/** Repeats a read after a dropped connection. Never use it for sending. */
+export async function retryRead<T>(read: () => Promise<T>, waitMs = 1000): Promise<T> {
+  for (let i = 1; ; i++) {
+    try {
+      return await read();
+    } catch (e) {
+      if (i === 4 || !isNetworkError(e)) throw e;
+      await new Promise((ok) => setTimeout(ok, waitMs * i));
+    }
+  }
+}
+
 export function explain(e: unknown, errors: Record<number, string>): Error {
   const text = e instanceof Error ? e.message : typeof e === "string" ? e : ((e as { message?: string })?.message ?? JSON.stringify(e));
   const code = Number(/Error\(Contract, #(\d+)\)/.exec(text)?.[1] ?? NaN);
   if (errors[code]) return new ContractError(errors[code], code);
   if (/reject|denied|declin/i.test(text)) return new Error("You declined it in your wallet. Nothing was sent.");
   if (/Account not found/i.test(text)) return new Error("This account does not exist on Stellar testnet yet. Fund it first.");
+  if (isNetworkError(e)) return new Error("The connection to Stellar dropped. Reload to see whether this step went through, then try again.");
   return new Error(text.split("\n")[0]!.slice(0, 300));
 }

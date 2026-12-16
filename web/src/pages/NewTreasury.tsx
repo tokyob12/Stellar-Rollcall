@@ -61,7 +61,9 @@ export function NewTreasury() {
             if (bad) throw new Error(`"${bad}" is not a Stellar account.`);
             const n = Number(threshold);
             if (!Number.isInteger(n) || n < 1 || n > list.length) throw new Error(`Approvals needed must be between 1 and ${list.length}.`);
-            const { value } = await deployTreasury(signer, { approvers: list, threshold: n, maxPerRun: parseUsdc(perRun), dailyLimit: parseUsdc(daily) });
+            const [maxPerRun, dailyLimit] = [parseUsdc(perRun), parseUsdc(daily)];
+            if (maxPerRun > dailyLimit) throw new Error("The limit per run cannot be above the limit per 24 hours: such a run could never be paid.");
+            const { value } = await deployTreasury(signer, { approvers: list, threshold: n, maxPerRun, dailyLimit });
             rememberTreasury(value);
             location.hash = `#/treasury/${value}`;
           }}
