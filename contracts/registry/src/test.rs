@@ -230,7 +230,7 @@ fn remove_and_errors_for_unknown_owner() {
     let (env, r) = setup();
     env.mock_all_auths();
     let owner = Address::generate(&env);
-    assert_eq!(r.try_cancel_change(&owner), Err(Ok(Error::NotRegistered)));
+    assert_eq!(r.try_cancel_change(&owner), Err(Ok(Error::NoPendingChange)));
     assert_eq!(r.try_remove(&owner), Err(Ok(Error::NotRegistered)));
     r.set_destination(&owner, &base(&env, 1));
     assert_eq!(r.try_cancel_change(&owner), Err(Ok(Error::NoPendingChange)));
@@ -242,4 +242,41 @@ fn remove_and_errors_for_unknown_owner() {
 fn cooldown_is_readable() {
     let (_env, r) = setup();
     assert_eq!(r.cooldown(), COOLDOWN);
+}
+
+/// A thief with the owner's key must not skip the cooldown by deleting the
+/// entry and registering a "first" destination.
+#[test]
+fn delete_then_register_still_waits_for_the_cooldown() {
+    let (env, r) = setup();
+    env.mock_all_auths();
+    let owner = Address::generate(&env);
+    r.set_destination(&owner, &base(&env, 1));
+    r.remove(&owner);
+    r.set_destination(&owner, &base(&env, 66));
+    assert_eq!(r.destination(&owner), None);
+    assert_eq!(
+        r.pending(&owner).unwrap().effective_at,
+        1_000_000 + COOLDOWN
+    );
+
+    // Trying again only restarts the wait.
+    env.ledger().set_timestamp(1_000_000 + COOLDOWN - 1);
+    r.set_destination(&owner, &base(&env, 66));
+    env.ledger().set_timestamp(1_000_000 + COOLDOWN);
+    assert_eq!(r.destination(&owner), None);
+
+    // The owner can cancel it, and cancelling does not reset the history.
+    r.cancel_change(&owner);
+    r.set_destination(&owner, &base(&env, 2));
+    assert_eq!(r.destination(&owner), None);
+    env.ledger().set_timestamp(1_000_000 + 2 * COOLDOWN);
+    assert_eq!(r.destination(&owner), Some(base(&env, 2)));
+
+    // Once settled, changes behave as usual, and a second delete waits again.
+    r.set_destination(&owner, &base(&env, 3));
+    assert_eq!(r.destination(&owner), Some(base(&env, 2)));
+    r.remove(&owner);
+    r.set_destination(&owner, &base(&env, 3));
+    assert_eq!(r.destination(&owner), None);
 }

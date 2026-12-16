@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Deploys Spoke to Stellar testnet from scratch and funds the treasury.
+# Deploys Rollcall to Stellar testnet from scratch and funds the treasury.
 #
-# Creates throwaway testnet keys (spoke-admin, spoke-a1, spoke-a2), buys test
+# Creates throwaway testnet keys (rollcall-admin, rollcall-a1, rollcall-a2), buys test
 # USDC with friendbot XLM on the testnet DEX, deploys the Registry and a
 # Treasury, enables CCTP destinations and writes deployments/testnet.json.
 #
@@ -30,9 +30,9 @@ key() {
 }
 
 say "Keys"
-ADMIN=$(key spoke-admin)
-A1=$(key spoke-a1)
-A2=$(key spoke-a2)
+ADMIN=$(key rollcall-admin)
+A1=$(key rollcall-a1)
+A2=$(key rollcall-a2)
 echo "admin $ADMIN"; echo "a1    $A1"; echo "a2    $A2"
 
 say "Build"
@@ -41,7 +41,7 @@ REG_WASM=target/wasm32v1-none/release/registry.wasm
 TRE_WASM=target/wasm32v1-none/release/treasury.wasm
 
 say "Deploy registry (cooldown ${COOLDOWN}s)"
-REGISTRY=$(stellar contract deploy --wasm "$REG_WASM" --source spoke-admin --network "$NET" \
+REGISTRY=$(stellar contract deploy --wasm "$REG_WASM" --source rollcall-admin --network "$NET" \
   -- --cooldown_secs "$COOLDOWN")
 echo "$REGISTRY"
 
@@ -51,37 +51,31 @@ CONFIG=$(jq -nc --arg admin "$ADMIN" --arg usdc "$USDC_SAC" --arg tmm "$TMM" --a
   '{admin:$admin, usdc:$usdc, token_messenger_minter:$tmm, registry:$reg,
     approvers:[$a1,$a2], threshold:2,
     max_per_run:"10000000000", daily_limit:"50000000000"}')
-TREASURY=$(stellar contract deploy --wasm "$TRE_WASM" --source spoke-admin --network "$NET" \
-  -- --config "$CONFIG")
+DOMAIN_FEES=$(printf '%s\n' "${DOMAINS[@]}" | jq -Rnc --arg f "$FEE_BUDGET" '[inputs | {(.): $f}] | add')
+TREASURY=$(stellar contract deploy --wasm "$TRE_WASM" --source rollcall-admin --network "$NET" \
+  -- --config "$CONFIG" --domain_fees "$DOMAIN_FEES")
 echo "$TREASURY"
 
-say "Enable CCTP destinations"
-for d in "${DOMAINS[@]}"; do
-  stellar contract invoke --id "$TREASURY" --source spoke-admin --network "$NET" --send yes \
-    -- set_domain_fee --domain "$d" --fee "$FEE_BUDGET" >/dev/null
-  echo "domain $d: fee budget 0.1 USDC"
-done
-
 say "Buy test USDC on the testnet DEX and fund the treasury"
-stellar tx new change-trust --source spoke-admin --network "$NET" --line "$USDC_ASSET" >/dev/null || true
-stellar tx new path-payment-strict-send --source spoke-admin --network "$NET" \
+stellar tx new change-trust --source rollcall-admin --network "$NET" --line "$USDC_ASSET" >/dev/null || true
+stellar tx new path-payment-strict-send --source rollcall-admin --network "$NET" \
   --send-asset native --send-amount "$((FUND_XLM * 10000000))" \
   --destination "$ADMIN" --dest-asset "$USDC_ASSET" --dest-min 1 >/dev/null
-BAL=$(stellar contract invoke --id "$USDC_SAC" --source spoke-admin --network "$NET" --send no \
+BAL=$(stellar contract invoke --id "$USDC_SAC" --source rollcall-admin --network "$NET" --send no \
   -- balance --id "$ADMIN" | tr -d '"')
 echo "admin bought $(echo "scale=7; $BAL/10000000" | bc) USDC"
-stellar contract invoke --id "$USDC_SAC" --source spoke-admin --network "$NET" --send yes \
+stellar contract invoke --id "$USDC_SAC" --source rollcall-admin --network "$NET" --send yes \
   -- transfer --from "$ADMIN" --to "$TREASURY" --amount "$BAL" >/dev/null
-TBAL=$(stellar contract invoke --id "$USDC_SAC" --source spoke-admin --network "$NET" --send no \
+TBAL=$(stellar contract invoke --id "$USDC_SAC" --source rollcall-admin --network "$NET" --send no \
   -- balance --id "$TREASURY" | tr -d '"')
 echo "treasury holds $(echo "scale=7; $TBAL/10000000" | bc) USDC"
 
 mkdir -p deployments
 jq -n --arg registry "$REGISTRY" --arg treasury "$TREASURY" --arg usdc "$USDC_SAC" \
   --arg tmm "$TMM" --arg admin "$ADMIN" --arg a1 "$A1" --arg a2 "$A2" \
-  --argjson cooldown "$COOLDOWN" \
+  --argjson cooldown "$COOLDOWN" --arg hash "$(shasum -a 256 "$TRE_WASM" | cut -d' ' -f1)" \
   '{network:"testnet", registry:$registry, treasury:$treasury, usdc:$usdc,
     token_messenger_minter:$tmm, admin:$admin, approvers:[$a1,$a2], threshold:2,
-    registry_cooldown_secs:$cooldown}' > deployments/testnet.json
+    registry_cooldown_secs:$cooldown, treasury_wasm_hash:$hash}' > deployments/testnet.json
 say "Wrote deployments/testnet.json"
 cat deployments/testnet.json

@@ -1,4 +1,4 @@
-# Spoke
+# Rollcall
 
 **Pay anyone, on any chain, from one Stellar treasury.**
 

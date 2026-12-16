@@ -1,4 +1,4 @@
-//! Spoke Registry: a public directory of payout destinations.
+//! Rollcall Registry: a public directory of payout destinations.
 //!
 //! Every person signs, with their own Stellar key, where they want to be paid:
 //! a Stellar address (G, M, C or W) or an address on another chain reachable
@@ -48,6 +48,9 @@ enum DataKey {
     Cooldown,
     Current(Address),
     Pending(Address),
+    /// Set when an entry is deleted, so that coming back waits for the
+    /// cooldown. Without it, delete-then-register would skip the wait.
+    Removed(Address),
 }
 
 #[contracterror]
@@ -119,8 +122,12 @@ impl Registry {
             .storage()
             .persistent()
             .has(&DataKey::Pending(owner.clone()));
+        let was_removed = env
+            .storage()
+            .persistent()
+            .has(&DataKey::Removed(owner.clone()));
         match current {
-            None => {
+            None if !was_removed => {
                 put(&env, &DataKey::Current(owner.clone()), &destination);
                 DestinationSet { owner, destination }.publish(&env);
             }
@@ -133,7 +140,7 @@ impl Registry {
                     .remove(&DataKey::Pending(owner.clone()));
                 ChangeCancelled { owner }.publish(&env);
             }
-            Some(_) => {
+            _ => {
                 let effective_at = env.ledger().timestamp() + cooldown(&env);
                 let change = PendingChange {
                     destination: destination.clone(),
@@ -155,13 +162,6 @@ impl Registry {
     pub fn cancel_change(env: Env, owner: Address) -> Result<(), Error> {
         owner.require_auth();
         settle(&env, &owner);
-        if !env
-            .storage()
-            .persistent()
-            .has(&DataKey::Current(owner.clone()))
-        {
-            return Err(Error::NotRegistered);
-        }
         let key = DataKey::Pending(owner.clone());
         if !env.storage().persistent().has(&key) {
             return Err(Error::NoPendingChange);
@@ -172,8 +172,10 @@ impl Registry {
     }
 
     /// Deletes `owner`'s entry. Payers will no longer find a destination.
+    /// Registering again afterwards waits for the cooldown, like a change.
     pub fn remove(env: Env, owner: Address) -> Result<(), Error> {
         owner.require_auth();
+        settle(&env, &owner);
         let current = DataKey::Current(owner.clone());
         if !env.storage().persistent().has(&current) {
             return Err(Error::NotRegistered);
@@ -182,6 +184,7 @@ impl Registry {
         env.storage()
             .persistent()
             .remove(&DataKey::Pending(owner.clone()));
+        put(&env, &DataKey::Removed(owner.clone()), &true);
         Removed { owner }.publish(&env);
         Ok(())
     }
@@ -205,7 +208,11 @@ impl Registry {
 
     /// Anyone can keep an entry alive.
     pub fn extend_ttl(env: Env, owner: Address) {
-        for key in [DataKey::Current(owner.clone()), DataKey::Pending(owner)] {
+        for key in [
+            DataKey::Current(owner.clone()),
+            DataKey::Pending(owner.clone()),
+            DataKey::Removed(owner),
+        ] {
             if env.storage().persistent().has(&key) {
                 env.storage()
                     .persistent()
@@ -251,6 +258,9 @@ fn settle(env: &Env, owner: &Address) {
             env.storage()
                 .persistent()
                 .remove(&DataKey::Pending(owner.clone()));
+            env.storage()
+                .persistent()
+                .remove(&DataKey::Removed(owner.clone()));
             DestinationSet {
                 owner: owner.clone(),
                 destination: p.destination,

@@ -1,7 +1,7 @@
-//! Spoke Treasury: one USDC balance on Stellar, paid out to people on any chain.
+//! Rollcall Treasury: one USDC balance on Stellar, paid out to people on any chain.
 //!
 //! A run is a list of (recipient, amount). When a run is proposed, the treasury
-//! looks up each recipient's destination in the Spoke Registry, where each
+//! looks up each recipient's destination in the Rollcall Registry, where each
 //! recipient signed it themselves, and freezes it into the run. Approvers sign
 //! off on exactly those destinations. When the run executes:
 //!
@@ -18,7 +18,7 @@
 
 use soroban_sdk::{
     contract, contractclient, contracterror, contractevent, contractimpl, contracttype, token,
-    Address, Bytes, BytesN, Env, MuxedAddress, String, Vec,
+    Address, Bytes, BytesN, Env, Map, MuxedAddress, String, Vec,
 };
 
 /// Circle's version-0 Forwarding Service hook: "cctp-forward" then zeros.
@@ -52,7 +52,7 @@ pub trait RegistryInterface {
     fn destination(env: Env, owner: Address) -> Option<Destination>;
 }
 
-/// The part of Circle's TokenMessengerMinter on Stellar that Spoke calls.
+/// The part of Circle's TokenMessengerMinter on Stellar that Rollcall calls.
 #[contractclient(name = "TokenMessengerMinterClient")]
 pub trait TokenMessengerMinter {
     #[allow(clippy::too_many_arguments)]
@@ -281,8 +281,20 @@ pub struct Treasury;
 
 #[contractimpl]
 impl Treasury {
-    pub fn __constructor(env: Env, config: Config) -> Result<(), Error> {
+    /// `domain_fees` enables CCTP destinations: domain to fee budget per
+    /// transfer, in 7-decimal USDC. See `set_domain_fee`.
+    pub fn __constructor(
+        env: Env,
+        config: Config,
+        domain_fees: Map<u32, i128>,
+    ) -> Result<(), Error> {
         check_config(&config)?;
+        for (domain, fee) in domain_fees.iter() {
+            if fee < 0 {
+                return Err(Error::InvalidFee);
+            }
+            store_domain_fee(&env, domain, fee)?;
+        }
         env.storage().instance().set(&DataKey::Config, &config);
         env.storage().instance().set(&DataKey::NextRunId, &1u64);
         Ok(())
@@ -633,17 +645,7 @@ impl Treasury {
     /// 7-decimal USDC, or disables it with `fee` = -1.
     pub fn set_domain_fee(env: Env, domain: u32, fee: i128) -> Result<(), Error> {
         config(&env).admin.require_auth();
-        if domain == STELLAR_DOMAIN || fee < -1 || (fee >= 0 && fee % 10 != 0) {
-            return Err(Error::InvalidFee);
-        }
-        let key = DataKey::DomainFee(domain);
-        if fee == -1 {
-            env.storage().instance().remove(&key);
-        } else {
-            env.storage().instance().set(&key, &fee);
-        }
-        DomainFeeSet { domain, fee }.publish(&env);
-        Ok(())
+        store_domain_fee(&env, domain, fee)
     }
 
     pub fn upgrade(env: Env, wasm_hash: BytesN<32>) {
@@ -714,6 +716,20 @@ fn check_config(cfg: &Config) -> Result<(), Error> {
     if cfg.max_per_run <= 0 || cfg.daily_limit <= 0 {
         return Err(Error::InvalidLimits);
     }
+    Ok(())
+}
+
+fn store_domain_fee(env: &Env, domain: u32, fee: i128) -> Result<(), Error> {
+    if domain == STELLAR_DOMAIN || fee < -1 || (fee >= 0 && fee % 10 != 0) {
+        return Err(Error::InvalidFee);
+    }
+    let key = DataKey::DomainFee(domain);
+    if fee == -1 {
+        env.storage().instance().remove(&key);
+    } else {
+        env.storage().instance().set(&key, &fee);
+    }
+    DomainFeeSet { domain, fee }.publish(env);
     Ok(())
 }
 

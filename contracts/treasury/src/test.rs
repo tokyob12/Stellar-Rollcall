@@ -6,7 +6,7 @@ extern crate std;
 
 use super::*;
 use soroban_sdk::testutils::{Address as _, Events as _, Ledger};
-use soroban_sdk::{bytesn, vec, Env, String};
+use soroban_sdk::{bytesn, map, vec, Env, String};
 
 use crate::cctp_testutils::{mt, tmm};
 
@@ -113,20 +113,21 @@ fn setup() -> T {
     let a3 = Address::generate(&env);
     let t_id = env.register(
         Treasury,
-        (Config {
-            admin: admin.clone(),
-            usdc: usdc.address.clone(),
-            token_messenger_minter: tmm.clone(),
-            registry: reg_id,
-            approvers: vec![&env, a1.clone(), a2.clone(), a3.clone()],
-            threshold: 2,
-            max_per_run: 10_000 * USDC,
-            daily_limit: 20_000 * USDC,
-        },),
+        (
+            Config {
+                admin: admin.clone(),
+                usdc: usdc.address.clone(),
+                token_messenger_minter: tmm.clone(),
+                registry: reg_id,
+                approvers: vec![&env, a1.clone(), a2.clone(), a3.clone()],
+                threshold: 2,
+                max_per_run: 10_000 * USDC,
+                daily_limit: 20_000 * USDC,
+            },
+            map![&env, (BASE, FEE), (ARBITRUM, FEE)],
+        ),
     );
     let t = TreasuryClient::new(&env, &t_id);
-    t.set_domain_fee(&BASE, &FEE);
-    t.set_domain_fee(&ARBITRUM, &FEE);
     usdc_admin.mint(&t.address, &(50_000 * USDC));
 
     T {
@@ -562,7 +563,7 @@ fn a_refused_line_fails_alone_and_the_rest_are_paid() {
 #[test]
 fn a_refused_burn_fails_alone_and_leaves_no_allowance() {
     let s = setup();
-    // Arbitrum is enabled in Spoke but this TMM does not know domain 2 (OP).
+    // Arbitrum is enabled in Rollcall but this TMM does not know domain 2 (OP).
     s.t.set_domain_fee(&2, &FEE);
     let on_op = Address::generate(&s.env);
     s.reg
@@ -581,4 +582,24 @@ fn a_refused_burn_fails_alone_and_leaves_no_allowance() {
         vec![&s.env, LineStatus::Failed, LineStatus::Paid]
     );
     assert_eq!(s.usdc.allowance(&s.t.address, &s.tmm), 0);
+}
+
+/// The delete-and-register trick on an approved run: nothing is sent.
+#[test]
+fn deleting_and_registering_again_holds_the_line() {
+    let s = setup();
+    let bob = s.person_on_base(1);
+    let id =
+        s.t.propose(&s.a1, &s.reference(), &s.pay(&[(&bob, 10 * USDC)]));
+    s.t.approve(&s.a2, &id);
+    let before = s.usdc.balance(&s.t.address);
+    s.reg.remove(&bob);
+    s.reg
+        .set_destination(&bob, &RegDest::Cctp(BASE, evm(&s.env, 66)));
+    s.t.execute(&id, &10);
+    assert_eq!(
+        s.t.run(&id).unwrap().line_status.get_unchecked(0),
+        LineStatus::Held
+    );
+    assert_eq!(s.usdc.balance(&s.t.address), before);
 }

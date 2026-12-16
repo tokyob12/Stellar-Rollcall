@@ -1,20 +1,20 @@
 {
   "run_id": "1",
-  "stellar_tx": "3fcf3cbea968be893ca53449df531ff0bb83144f80d374b7eeb67b21a4dfa0e8",
-  "base_sepolia_recipient": "0x6f494503fc7cc8f3dab920c8de396a30ff9c4b10",
-  "arbitrum_sepolia_recipient": "0xb529be9784dec2cd15bd4f59a809983dfc8856cb",
+  "stellar_tx": "8ebf7619e4c6dac1c10a9aea47d8978bad6372576aba8d1c67535e00dbca309e",
+  "base_sepolia_recipient": "0x5c0e8c125dff3d26c09a264e994d1c63608674d7",
+  "arbitrum_sepolia_recipient": "0x3522c49d569d3f2575c30ff7ed6817dd933b2a39",
   "cctp": [
     {
       "domain": "6",
       "status": "complete",
       "forwardState": "CONFIRMED",
-      "forwardTxHash": "0x1ea5ceb7eec33ecedaa6e3bbbbb2e22c42676ad25e84929cee8ce53e16076121"
+      "forwardTxHash": "0xa3df6c88f16dd97a706045f792dadcbf524d3c40429800f89f4c30ccc0f29b4a"
     },
     {
       "domain": "3",
       "status": "complete",
       "forwardState": "CONFIRMED",
-      "forwardTxHash": "0xc4c3d920f9c93ad1482c7508dd21142a14c9b244476075644acb437ca9f69c17"
+      "forwardTxHash": "0x8dc4002aae65dd07209794a403029d8db7b6eb2e084e96ac84106f517f53e4e0"
     }
   ]
 }
