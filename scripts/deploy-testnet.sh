@@ -15,6 +15,8 @@ USDC_ASSET="USDC:$USDC_ISSUER"
 USDC_SAC=CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA
 TMM=CDNG7HXAPBWICI2E3AUBP3YZWZELJLYSB6F5CC7WLDTLTHVM74SLRTHP   # Circle TokenMessengerMinter (testnet)
 COOLDOWN=${COOLDOWN:-600}           # seconds; short for demos, use 24h+ in production
+ADMIN_DELAY=${ADMIN_DELAY:-600}     # seconds an admin change waits; use 24h+ in production
+KEEP_LEDGERS=1036800                # keep the contracts live for about 60 days
 FUND_XLM=${FUND_XLM:-5000}          # XLM to swap for USDC
 FEE_BUDGET=1000000                  # 0.1 USDC per CCTP transfer (7 decimals)
 # CCTP domains to enable: Ethereum, Avalanche, OP, Arbitrum, Base, Polygon PoS, Unichain
@@ -47,16 +49,37 @@ echo "$REGISTRY"
 
 say "Deploy treasury"
 CONFIG=$(jq -nc --arg admin "$ADMIN" --arg usdc "$USDC_SAC" --arg tmm "$TMM" --arg reg "$REGISTRY" \
-  --arg a1 "$A1" --arg a2 "$A2" \
+  --arg a1 "$A1" --arg a2 "$A2" --argjson delay "$ADMIN_DELAY" \
   '{admin:$admin, usdc:$usdc, token_messenger_minter:$tmm, registry:$reg,
     approvers:[$a1,$a2], threshold:2,
-    max_per_run:"10000000000", daily_limit:"50000000000"}')
+    max_per_run:"10000000000", daily_limit:"50000000000", admin_delay_secs:$delay}')
 DOMAIN_FEES=$(printf '%s\n' "${DOMAINS[@]}" | jq -Rnc --arg f "$FEE_BUDGET" '[inputs | {(.): $f}] | add')
 TREASURY=$(stellar contract deploy --wasm "$TRE_WASM" --source rollcall-admin --network "$NET" \
   -- --config "$CONFIG" --domain_fees "$DOMAIN_FEES")
 echo "$TREASURY"
 
+say "Keep both contracts live for about 60 days"
+# The contracts never pay for this themselves. Skipping it is safe: the network
+# archives what nobody uses and restores it with the next call.
+extend() {
+  stellar contract extend --source rollcall-admin --network "$NET" \
+    --ledgers-to-extend "$KEEP_LEDGERS" --durability persistent "$@" >/dev/null 2>&1 ||
+    echo "skipped: extend $*"
+}
+extend --id "$REGISTRY"
+extend --id "$TREASURY"
+extend --wasm "$REG_WASM"
+extend --wasm "$TRE_WASM"
+
 say "Buy test USDC on the testnet DEX and fund the treasury"
+# Friendbot fills an account only once. If the admin key is from an earlier run,
+# take the XLM from a new account and close that account into the admin's.
+if stellar keys generate rollcall-refill --network "$NET" --fund --overwrite >/dev/null 2>&1 &&
+  stellar tx new account-merge --source rollcall-refill --network "$NET" --account "$ADMIN" >/dev/null 2>&1; then
+  stellar keys rm rollcall-refill --force >/dev/null 2>&1
+else
+  echo "friendbot did not refill the admin; going on with what it has"
+fi
 stellar tx new change-trust --source rollcall-admin --network "$NET" --line "$USDC_ASSET" >/dev/null || true
 stellar tx new path-payment-strict-send --source rollcall-admin --network "$NET" \
   --send-asset native --send-amount "$((FUND_XLM * 10000000))" \
@@ -73,9 +96,9 @@ echo "treasury holds $(echo "scale=7; $TBAL/10000000" | bc) USDC"
 mkdir -p deployments
 jq -n --arg registry "$REGISTRY" --arg treasury "$TREASURY" --arg usdc "$USDC_SAC" \
   --arg tmm "$TMM" --arg admin "$ADMIN" --arg a1 "$A1" --arg a2 "$A2" \
-  --argjson cooldown "$COOLDOWN" --arg hash "$(shasum -a 256 "$TRE_WASM" | cut -d' ' -f1)" \
+  --argjson cooldown "$COOLDOWN" --argjson delay "$ADMIN_DELAY" --arg hash "$(shasum -a 256 "$TRE_WASM" | cut -d' ' -f1)" \
   '{network:"testnet", registry:$registry, treasury:$treasury, usdc:$usdc,
     token_messenger_minter:$tmm, admin:$admin, approvers:[$a1,$a2], threshold:2,
-    registry_cooldown_secs:$cooldown, treasury_wasm_hash:$hash}' > deployments/testnet.json
+    registry_cooldown_secs:$cooldown, admin_delay_secs:$delay, treasury_wasm_hash:$hash}' > deployments/testnet.json
 say "Wrote deployments/testnet.json"
 cat deployments/testnet.json

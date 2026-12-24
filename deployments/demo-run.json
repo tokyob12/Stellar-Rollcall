@@ -2,25 +2,25 @@
   "run_id": "1",
   "people": {
     "GCYF2K7JDIR5OLSF2NWTYFAKDAZJP2FMSUG4LHNJ47JN3EC3QXAVAKAI": "Alice",
-    "GDRE26WF46UIAXLWO7PUZIWDBFDAHGK4CCC7KQWXSKLRKAT23C5AYWUU": "Bob",
+    "0x8a8c0e2faf64ce556866dcf52c1835700bb581a0": "Bob",
     "GAU2ISHURXT3UBHQ5WEDTVIXPC4AUPW53FYRYNPGPC7V27DYGDXMJS5V": "Carol",
     "GDEKRCLSKVV3HC4NPZLOZOFRWKMDJ3OWYK52GKLWICF7NPNMVOPENELB": "Dave"
   },
-  "stellar_tx": "8ebf7619e4c6dac1c10a9aea47d8978bad6372576aba8d1c67535e00dbca309e",
-  "base_sepolia_recipient": "0x5c0e8c125dff3d26c09a264e994d1c63608674d7",
-  "arbitrum_sepolia_recipient": "0x3522c49d569d3f2575c30ff7ed6817dd933b2a39",
+  "stellar_tx": "3822c6198ac05c9097cd5c76fb999d0ee7cf5c710b1e2cc62c191e49eb072106",
+  "base_sepolia_recipient": "0x8a8c0e2faf64ce556866dcf52c1835700bb581a0",
+  "arbitrum_sepolia_recipient": "0xfd2ac2419037d446f1b3188da270f77d6e72f200",
   "cctp": [
     {
       "domain": "6",
       "status": "complete",
       "forwardState": "CONFIRMED",
-      "forwardTxHash": "0xa3df6c88f16dd97a706045f792dadcbf524d3c40429800f89f4c30ccc0f29b4a"
+      "forwardTxHash": "0xe3713ef93cc5ae62c8e7deff5f145b25c6ae64e2135027356704f40ed417460a"
     },
     {
       "domain": "3",
       "status": "complete",
       "forwardState": "CONFIRMED",
-      "forwardTxHash": "0x8dc4002aae65dd07209794a403029d8db7b6eb2e084e96ac84106f517f53e4e0"
+      "forwardTxHash": "0x349954b8bb6df760137d3984771607057236173ce1a9457e2915420afe8c2425"
     }
   ]
 }

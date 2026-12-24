@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # End-to-end payout on testnet against deployments/testnet.json:
-#   1. four recipients register their own destinations in the Registry
+#   1. four recipients register their own destinations in the Registry. Bob has
+#      no Stellar account: he signs a text with an Ethereum key instead
 #   2. approver a1 proposes a run, approver a2 approves it
 #   3. anyone executes it: Stellar lines are transfers, Base and Arbitrum
 #      lines are CCTP burns that Circle's Forwarding Service mints
 #   4. the script follows each burn on Circle's attestation API until the
 #      destination-chain transaction exists
 #
-# Needs: stellar CLI 30.0.1+, jq, curl, node. Run scripts/deploy-testnet.sh first.
+# Needs: stellar CLI 30.0.1+, jq, curl, node and `npm ci` in web/.
+# Run scripts/deploy-testnet.sh first.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -24,34 +26,50 @@ key() {
   stellar keys address "$1"
 }
 invoke() { stellar contract invoke --network "$NET" "$@" 2>/dev/null; }
-evm_addr() { node -e 'console.log("0x"+require("crypto").randomBytes(20).toString("hex"))'; }
+evm_key() { node scripts/eth-sign.mjs new; }
+evm_addr() { ETH_KEY=$1 node scripts/eth-sign.mjs address; }
 pad32() { printf '%064s' "${1#0x}" | tr ' ' 0; }
 
 say "Recipients sign their own destinations"
 ALICE=$(key rollcall-alice)       # Stellar account with a USDC trustline
 stellar tx new change-trust --source rollcall-alice --network "$NET" --line "USDC:$USDC_ISSUER" >/dev/null 2>&1 || true
 DAVE=$(key rollcall-dave)         # Stellar account WITHOUT a trustline: its line will fail alone
-BOB=$(key rollcall-bob)           # wants USDC on Base Sepolia
-CAROL=$(key rollcall-carol)       # wants USDC on Arbitrum Sepolia
-BOB_EVM=${BOB_EVM:-$(evm_addr)}
-CAROL_EVM=${CAROL_EVM:-$(evm_addr)}
+CAROL=$(key rollcall-carol)       # Stellar account, wants USDC on Arbitrum Sepolia
+CAROL_EVM=${CAROL_EVM:-$(evm_addr "$(evm_key)")}
+BOB_KEY=$(evm_key)                # Ethereum account only, wants USDC on Base Sepolia
+BOB_EVM=$(evm_addr "$BOB_KEY")
 
+show() { # name person-json
+  echo "$1 -> $(invoke --id "$REGISTRY" --source rollcall-admin --send no -- destination --person "$2")"
+}
 register() { # owner-key destination-json
+  local owner; owner=$(stellar keys address "$1")
   invoke --id "$REGISTRY" --source "$1" --send yes -- set_destination \
-    --owner "$(stellar keys address "$1")" --destination "$2" >/dev/null || true
-  echo "$1 -> $(invoke --id "$REGISTRY" --source "$1" --send no -- destination --owner "$(stellar keys address "$1")")"
+    --owner "$owner" --destination "$2" >/dev/null || true
+  show "$1" "{\"Stellar\":\"$owner\"}"
 }
 register rollcall-alice "{\"Stellar\":\"$ALICE\"}"
 register rollcall-dave  "{\"Stellar\":\"$DAVE\"}"
-register rollcall-bob   "{\"Cctp\":[6,\"$(pad32 "$BOB_EVM")\"]}"
 register rollcall-carol "{\"Cctp\":[3,\"$(pad32 "$CAROL_EVM")\"]}"
 
+echo; echo "Bob signs this text with his Ethereum key:"; echo
+REQUEST="{\"Set\":{\"Cctp\":[6,\"$(pad32 "$BOB_EVM")\"]}}"
+UNTIL=$(($(date +%s) + 3600))
+TEXT=$(invoke --id "$REGISTRY" --source rollcall-admin --send no -- text_to_sign \
+  --owner "${BOB_EVM#0x}" --request "$REQUEST" --valid_until "$UNTIL" | jq -r .)
+sed 's/^/  | /' <<<"$TEXT"; echo
+SIGNATURE=$(printf %s "$TEXT" | ETH_KEY=$BOB_KEY node scripts/eth-sign.mjs sign)
+# Anyone can submit it and pay the network fee. Here that is the admin.
+invoke --id "$REGISTRY" --source rollcall-admin --send yes -- submit --owner "${BOB_EVM#0x}" \
+  --request "$REQUEST" --valid_until "$UNTIL" --signature "$SIGNATURE" >/dev/null
+show bob "{\"Evm\":\"${BOB_EVM#0x}\"}"
+
 say "a1 proposes a run"
-PAYMENTS=$(jq -nc --arg a "$ALICE" --arg b "$BOB" --arg c "$CAROL" --arg d "$DAVE" \
-  '[{recipient:$a, amount:"250000000"},
-    {recipient:$b, amount:"100000000"},
-    {recipient:$c, amount:"75000000"},
-    {recipient:$d, amount:"30000000"}]')
+PAYMENTS=$(jq -nc --arg a "$ALICE" --arg b "${BOB_EVM#0x}" --arg c "$CAROL" --arg d "$DAVE" \
+  '[{recipient:{Stellar:$a}, amount:"250000000"},
+    {recipient:{Evm:$b}, amount:"100000000"},
+    {recipient:{Stellar:$c}, amount:"75000000"},
+    {recipient:{Stellar:$d}, amount:"30000000"}]')
 RUN=$(invoke --id "$TREASURY" --source rollcall-a1 --send yes -- propose \
   --proposer "$(stellar keys address rollcall-a1)" --reference "Demo payroll $(date -u +%F)" \
   --payments "$PAYMENTS" | tr -d '"')
@@ -77,9 +95,14 @@ for _ in $(seq 1 60); do
   sleep 10
 done
 
+# The website shows this run, so keep its record live for about 60 days.
+KEY=$(jq -nc --arg run "$RUN" '{vec:[{symbol:"Run"},{u64:$run}]}' | stellar xdr encode --type ScVal)
+stellar contract extend --source rollcall-admin --network "$NET" --id "$TREASURY" --key-xdr "$KEY" \
+  --durability persistent --ledgers-to-extend 1036800 >/dev/null 2>&1 || echo "skipped: extending the run"
+
 jq -n --arg run "$RUN" --arg tx "$TX" --arg bob "$BOB_EVM" --arg carol "$CAROL_EVM" \
   --argjson iris "$(curl -s "$IRIS/v2/messages/27?transactionHash=$TX")" \
-  --arg a "$ALICE" --arg b "$BOB" --arg c "$CAROL" --arg d "$DAVE" \
+  --arg a "$ALICE" --arg b "$BOB_EVM" --arg c "$CAROL" --arg d "$DAVE" \
   '{run_id:$run, people:{($a):"Alice",($b):"Bob",($c):"Carol",($d):"Dave"}, stellar_tx:$tx, base_sepolia_recipient:$bob, arbitrum_sepolia_recipient:$carol,
     cctp:[$iris.messages[]? | {domain:.decodedMessage.destinationDomain, status, forwardState, forwardTxHash}]}' \
   > deployments/demo-run.json
