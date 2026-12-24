@@ -44,7 +44,7 @@ export function App() {
             Treasury
           </a>
         </nav>
-        <SignerPicker />
+        {page !== "join" && <SignerPicker />}
       </header>
       <main key={path.join("/")}>
         {home && <Home />}
@@ -97,7 +97,7 @@ function SignerPicker() {
       )}
       {!signers.some((s) => s.kind === "wallet") && (
         <button type="button" className="quiet" onClick={onConnect}>
-          Connect wallet
+          Connect Stellar wallet
         </button>
       )}
       {error && (

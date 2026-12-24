@@ -130,6 +130,8 @@ td:first-child { width: 40%; font-weight: 600; }
 .lede mark { margin-left: 0.8rem; }
 .note { border-left: 4px solid #d99a1c; background: #fff; padding: 0.8rem 1rem; max-width: 44rem; }
 .note > * + * { margin-top: 0.7rem; }
+.letter { font: inherit; font-size: 0.86rem; line-height: 1.45; color: var(--ink); background: var(--paper); border: 1px dashed #9aa4cf; padding: 0.9rem 1rem; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.wallet { width: 1.2rem; height: 1.2rem; margin-right: 0.5rem; vertical-align: -0.2rem; }
 .choices { display: flex; flex-wrap: wrap; gap: 0.8rem 1rem; align-items: flex-start; }
 .split { display: grid; grid-template-columns: minmax(20rem, 26rem) minmax(0, 1fr); gap: 2rem clamp(2rem, 4vw, 4rem); max-width: 92rem; align-items: start; }
 .split > * + * { margin-top: 0; }

@@ -13,14 +13,23 @@ import {
 import { Server } from "@stellar/stellar-sdk/rpc";
 import { Buffer } from "buffer";
 import deployment from "../../../deployments/testnet.json";
-import { Client as Registry, type PendingChange } from "../contracts/registry";
-import { type Config, type Payment, type Run, type SpendWindow, Client as Treasury } from "../contracts/treasury";
+import { Client as Registry, type PendingChange, type Request } from "../contracts/registry";
+import {
+  type AdminChange,
+  type Config,
+  type PendingChange as PendingAdminChange,
+  type Run,
+  Client as Treasury,
+} from "../contracts/treasury";
 import { CHAINS } from "./chains";
 import { nextChunk } from "./chunk";
 import type { Destination } from "./destination";
 import { explain, registryErrors, retryRead, treasuryErrors } from "./errors";
+import type { TextSigner } from "./evm";
+import { toPerson } from "./people";
+import { isTextFor } from "./signedText";
 
-export type { Run, Config, SpendWindow, PendingChange };
+export type { AdminChange, Config, PendingAdminChange, PendingChange, Run };
 export { deployment };
 
 const RPC_URL = "https://soroban-testnet.stellar.org";
@@ -35,7 +44,7 @@ const MAX_FEE = "1000000";
 export const rpc = new Server(RPC_URL);
 const horizon = new Horizon.Server(HORIZON_URL);
 
-/** Someone who can sign: a connected wallet or a throwaway test key. */
+/** A Stellar account that can sign: a connected wallet or a throwaway test key. */
 export interface Signer {
   address: string;
   label: string;
@@ -115,42 +124,105 @@ async function send<T>(errors: Record<number, string>, build: () => Promise<Asse
 
 // ----- registry -----
 
-export async function getDestination(owner: string): Promise<{ current?: Destination; pending?: PendingChange }> {
+/** `who` is a person's Stellar or Ethereum address. */
+export async function getDestination(who: string): Promise<{ current?: Destination; pending?: PendingChange }> {
   const r = registry();
-  const [d, p] = await retryRead(() => Promise.all([r.destination({ owner }), r.pending({ owner })]));
+  const person = toPerson(who);
+  const [d, p] = await retryRead(() => Promise.all([r.destination({ person }), r.pending({ person })]));
   return { current: d.result ?? undefined, pending: p.result ?? undefined };
 }
-export const setDestination = (s: Signer, destination: Destination) =>
-  send<void>(registryErrors, () => registry(s).set_destination({ owner: s.address, destination }, { fee: MAX_FEE }));
-export const cancelChange = (s: Signer) =>
-  send<void>(registryErrors, () => registry(s).cancel_change({ owner: s.address }, { fee: MAX_FEE }));
-export const removeDestination = (s: Signer) =>
-  send<void>(registryErrors, () => registry(s).remove({ owner: s.address }, { fee: MAX_FEE }));
+
+/** Whoever a registry entry belongs to: a Stellar or an Ethereum account. */
+export type Owner = Signer | TextSigner;
+
+/**
+ * An Ethereum account signs a text, and any Stellar account can carry it to
+ * the registry. The carrier pays the network fee and has no other power.
+ */
+async function askInWriting(owner: TextSigner, request: Request, carrier: Signer): Promise<Sent<void>> {
+  const args = {
+    owner: Buffer.from(owner.address.slice(2), "hex"),
+    request,
+    valid_until: BigInt(Math.floor(Date.now() / 1000) + 3600),
+  };
+  try {
+    const text = unwrap<string>((await retryRead(() => registry().text_to_sign(args))).result);
+    if (!isTextFor(text, deployment.registry, request, Number(args.valid_until))) {
+      throw new Error("The server returned a text that does not match your request, so there is nothing to sign.");
+    }
+    const signature = Buffer.from(await owner.signText(text), "hex");
+    return await send<void>(registryErrors, () => registry(carrier).submit({ ...args, signature }, { fee: MAX_FEE }));
+  } catch (e) {
+    throw explain(e, registryErrors);
+  }
+}
+
+function ask(owner: Owner, request: Request, carrier?: Signer): Promise<Sent<void>> {
+  if ("signText" in owner) {
+    if (!carrier) throw new Error("An Ethereum account needs a Stellar account to carry its signature.");
+    return askInWriting(owner, request, carrier);
+  }
+  const r = registry(owner);
+  const me = { owner: owner.address };
+  const fee = { fee: MAX_FEE };
+  return send<void>(registryErrors, () => {
+    if (request.tag === "Set") return r.set_destination({ ...me, destination: request.values[0] }, fee);
+    return request.tag === "Cancel" ? r.cancel_change(me, fee) : r.remove(me, fee);
+  });
+}
+
+export const setDestination = (owner: Owner, destination: Destination, carrier?: Signer) =>
+  ask(owner, { tag: "Set", values: [destination] }, carrier);
+export const cancelChange = (owner: Owner, carrier?: Signer) => ask(owner, { tag: "Cancel", values: undefined }, carrier);
+export const removeDestination = (owner: Owner, carrier?: Signer) => ask(owner, { tag: "Remove", values: undefined }, carrier);
 
 // ----- treasury -----
 
 export interface TreasuryState {
   config: Config;
   balance: bigint;
-  window: SpendWindow;
+  /** What counts against the daily limit right now. */
+  spent: bigint;
   paused: boolean;
   runCount: number;
+  /** The admin change that waits, if any. */
+  change?: PendingAdminChange;
 }
 
 export async function getTreasury(id: string): Promise<TreasuryState> {
   const t = treasury(id);
-  const [config, window, paused, count, balance] = await retryRead(() =>
-    Promise.all([t.config(), t.spend_window(), t.is_paused(), t.run_count(), usdcBalance(id)]),
+  const [config, spent, paused, count, change, balance] = await retryRead(() =>
+    Promise.all([t.config(), t.spent_last_day(), t.is_paused(), t.run_count(), t.pending_change(), usdcBalance(id)]),
   );
-  return { config: config.result, window: window.result, paused: paused.result, runCount: Number(count.result), balance };
+  return {
+    config: config.result,
+    spent: spent.result,
+    paused: paused.result,
+    runCount: Number(count.result),
+    change: change.result ?? undefined,
+    balance,
+  };
 }
 
 export async function getRun(id: string, runId: number): Promise<Run | undefined> {
   return (await retryRead(() => treasury(id).run({ run_id: BigInt(runId) }))).result ?? undefined;
 }
 
-export const propose = (id: string, s: Signer, reference: string, payments: Payment[]) =>
-  send<bigint>(treasuryErrors, () => treasury(id, s).propose({ proposer: s.address, reference, payments }, { fee: MAX_FEE }));
+/** The treasury's last `count` runs before run `before`, newest first. */
+export async function getRuns(id: string, before: number, count = 10): Promise<{ id: number; run: Run }[]> {
+  const ids = Array.from({ length: Math.min(count, before - 1) }, (_, i) => before - 1 - i);
+  const found = await Promise.all(ids.map(async (n) => ({ id: n, run: await getRun(id, n) })));
+  return found.filter((r): r is { id: number; run: Run } => !!r.run);
+}
+
+/** Each `who` is a person's Stellar or Ethereum address. */
+export const propose = (id: string, s: Signer, reference: string, pay: { who: string; amount: bigint }[]) =>
+  send<bigint>(treasuryErrors, () =>
+    treasury(id, s).propose(
+      { proposer: s.address, reference, payments: pay.map((p) => ({ recipient: toPerson(p.who), amount: p.amount })) },
+      { fee: MAX_FEE },
+    ),
+  );
 export const approve = (id: string, s: Signer, runId: number) =>
   send<number>(treasuryErrors, () => treasury(id, s).approve({ approver: s.address, run_id: BigInt(runId) }, { fee: MAX_FEE }));
 export const cancelRun = (id: string, s: Signer, runId: number) =>
@@ -159,6 +231,17 @@ export const pause = (id: string, s: Signer) =>
   send<void>(treasuryErrors, () => treasury(id, s).pause({ approver: s.address }, { fee: MAX_FEE }));
 export const unpause = (id: string, s: Signer) =>
   send<void>(treasuryErrors, () => treasury(id, s).unpause({ fee: MAX_FEE }));
+
+export const requestChange = (id: string, s: Signer, change: AdminChange) =>
+  send<bigint>(treasuryErrors, () => treasury(id, s).request_change({ change }, { fee: MAX_FEE }));
+export const objectToChange = (id: string, s: Signer) =>
+  send<number>(treasuryErrors, () => treasury(id, s).object({ approver: s.address }, { fee: MAX_FEE }));
+export const withdrawChange = (id: string, s: Signer) =>
+  send<void>(treasuryErrors, () => treasury(id, s).withdraw_change({ fee: MAX_FEE }));
+export const applyChange = (id: string, s: Signer) =>
+  send<void>(treasuryErrors, () => treasury(id, s).apply_change({ fee: MAX_FEE }));
+/** How many objections drop a change. Same rule as `objections_needed` in the contract. */
+export const objectionsNeeded = (c: Config) => Math.min(c.threshold, c.approvers.length - c.threshold + 1);
 
 /** Pays the whole run, in as many transactions as its size needs. */
 export async function executeRun(id: string, s: Signer, runId: number, onSent: (hash: string, left: number) => void): Promise<void> {
@@ -209,7 +292,7 @@ export async function findPayouts(id: string, runId: number, createdAt: number):
 /** Deploys a new treasury from the wasm that is already on testnet. */
 export async function deployTreasury(
   s: Signer,
-  c: { approvers: string[]; threshold: number; maxPerRun: bigint; dailyLimit: bigint },
+  c: { approvers: string[]; threshold: number; maxPerRun: bigint; dailyLimit: bigint; adminDelaySecs: number },
 ): Promise<Sent<string>> {
   const { value, hash } = await send<Treasury>(treasuryErrors, () =>
     Treasury.deploy(
@@ -223,6 +306,7 @@ export async function deployTreasury(
           threshold: c.threshold,
           max_per_run: c.maxPerRun,
           daily_limit: c.dailyLimit,
+          admin_delay_secs: BigInt(c.adminDelaySecs),
         },
         domain_fees: new Map([...CHAINS].sort((a, b) => a.domain - b.domain).map((ch) => [ch.domain, CCTP_FEE])),
       },

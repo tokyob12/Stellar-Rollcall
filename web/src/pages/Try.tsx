@@ -1,23 +1,61 @@
-import { type ReactNode, useState } from "react";
-import { evmDestination, stellarDestination } from "../lib/destination";
-import { formatUsdc } from "../lib/format";
-import { newSandbox, PAY, PEOPLE, registerTeam, type Sandbox, setUpCompany, signerOf, unless } from "../lib/sandbox";
+import { Keypair } from "@stellar/stellar-sdk";
+import { type ReactNode, useMemo, useState } from "react";
+import { evmDestination } from "../lib/destination";
+import { type EvmWallet, findEvmWallets, type TextSigner, testTextSigner } from "../lib/evm";
+import { formatUsdc, short } from "../lib/format";
+import { ADMIN_DELAY_SECS, addressOf, newSandbox, PAY, registerTeam, type Sandbox, setUpCompany, signerOf, TEAM, unless, wishOf } from "../lib/sandbox";
 import { useSession } from "../lib/session";
-import { approve, deployment, executeRun, explorerContract, explorerTx, propose, removeDestination, setDestination } from "../lib/stellar";
+import { requestText } from "../lib/signedText";
+import {
+  approve,
+  cancelChange,
+  deployment,
+  executeRun,
+  explorerContract,
+  explorerTx,
+  objectToChange,
+  propose,
+  removeDestination,
+  requestChange,
+  setDestination,
+} from "../lib/stellar";
 import { rememberTreasury, rememberTx } from "../lib/store";
 import { useRun } from "../lib/useRun";
 import { Act, Ext, Where } from "../ui/bits";
+import { EvmWallets, useEvmWallets } from "../ui/EvmWallets";
 import { RunSheet, Sheet } from "../ui/RunSheet";
 
 const minutes = deployment.registry_cooldown_secs / 60;
+const adminMinutes = ADMIN_DELAY_SECS / 60;
 
 /** The guided test payroll. Each step sends real testnet transactions. */
 export function Try() {
-  const { sandbox: s, setSandbox } = useSession();
+  const { sandbox: s, setSandbox: save, evm, connectEvm } = useSession();
   const [progress, setProgress] = useState<string>();
+  const wallets = useEvmWallets();
   const live = useRun(s?.treasury, s?.runId);
   const step = !s?.treasury ? 1 : !s.registered ? 2 : !s.runId ? 3 : !s.paid ? 4 : 5;
-  const save = (next: Sandbox) => setSandbox(next);
+  const bensPay = formatUsdc(PAY.find((p) => p.member === "ben")!.amount);
+  const bensText = useMemo(
+    () => s && requestText(deployment.registry, { tag: "Set", values: [wishOf(s, "ben")] }, 0, Math.floor(Date.now() / 1000) + 3600),
+    [s],
+  );
+
+  /** Ben's test key, or the visitor's own wallet if they play him. */
+  const asBen = async (): Promise<TextSigner> => {
+    const { address, secret, wallet } = s!.ben;
+    if (secret) return testTextSigner(secret, "Ben");
+    if (evm?.address === address) return evm;
+    const w = (await findEvmWallets()).find((x) => x.name === wallet);
+    if (!w) throw new Error(`Ben signed with ${wallet}, which this browser no longer has.`);
+    const me = await connectEvm(w);
+    if (me.address !== address) throw new Error(`Ben signed with ${short(address)}. Switch to that account in ${wallet}.`);
+    return me;
+  };
+  const playBen = async (w: EvmWallet) => {
+    const me = await connectEvm(w);
+    save(await registerTeam({ ...s!, ben: { address: me.address, wallet: w.name } }, me));
+  };
 
   const steps: { title: string; body: ReactNode; done?: ReactNode }[] = [
     {
@@ -25,8 +63,8 @@ export function Try() {
       body: (
         <>
           <p>
-            You get five throwaway accounts and a treasury contract of your own, with a few hundred test USDC in it. No wallet
-            needed. It takes about half a minute.
+            You get four throwaway Stellar accounts, an Ethereum account and a treasury contract of your own, with a few hundred
+            test USDC in it. No wallet needed. It takes about half a minute.
           </p>
           <Act
             busy={progress ?? "Starting"}
@@ -51,13 +89,25 @@ export function Try() {
       title: "The team says where to pay them",
       body: (
         <>
-          <p>Ana wants her money on Stellar, Ben on Base and Chloe on Arbitrum. Each signs with their own key.</p>
-          <Act busy="Three people are signing" run={async () => save(await registerTeam(s!))}>
-            Sign all three
-          </Act>
+          <p>
+            Ana and Chloe sign with Stellar accounts. Ben has never used Stellar. He signs this text with his Ethereum wallet, and
+            it costs him nothing.
+          </p>
+          <pre className="letter">{bensText}</pre>
+          <div className="choices">
+            <Act busy="Three people are signing" run={async () => save(await registerTeam(s!, await asBen()))}>
+              Sign all three
+            </Act>
+            <EvmWallets wallets={wallets ?? []} quiet verb="Play Ben yourself with" use={playBen} />
+          </div>
+          <p>
+            {wallets?.length
+              ? `If you play Ben, his ${bensPay} test USDC arrive in your own wallet on Base Sepolia.`
+              : `With MetaMask in this browser you could play Ben yourself and get his ${bensPay} test USDC.`}
+          </p>
         </>
       ),
-      done: <p>Three destinations are in the public registry.</p>,
+      done: <p>Three destinations are in the public registry. Ben’s took one signed text and no Stellar account.</p>,
     },
     {
       title: "Finance prepares the payroll",
@@ -68,8 +118,8 @@ export function Try() {
             busy="Nadia proposes, Omar approves"
             run={async () => {
               const id = s!.treasury!;
-              const payments = PAY.map((p) => ({ recipient: signerOf(s!, p.person).address, amount: p.amount }));
-              const { value } = await propose(id, signerOf(s!, "nadia"), "December payroll", payments);
+              const pay = PAY.map((p) => ({ who: addressOf(s!, p.member), amount: p.amount }));
+              const { value } = await propose(id, signerOf(s!, "nadia"), "December payroll", pay);
               await approve(id, signerOf(s!, "omar"), Number(value));
               save({ ...s!, runId: Number(value) });
             }}
@@ -84,14 +134,17 @@ export function Try() {
       title: "Steal a salary, or just pay",
       body: (
         <>
-          <p>You have Ben’s key. The payroll is approved but not yet paid. Try to get his {formatUsdc(PAY[1]!.amount)} USDC.</p>
+          <p>
+            The payroll is approved but not yet paid, and you are the thief. You have Ben’s key, and Nadia’s, which is the
+            treasury’s admin key. Try to get Ben’s {bensPay} USDC.
+          </p>
           {!s?.attack ? (
             <div className="choices">
               <Act
                 danger
                 busy="Signing as Ben"
                 run={async () => {
-                  await setDestination(signerOf(s!, "ben"), evmDestination(6, s!.thief));
+                  await setDestination(await asBen(), evmDestination(6, s!.thief), signerOf(s!, "nadia"));
                   save({ ...s!, attack: "change" });
                 }}
               >
@@ -101,21 +154,56 @@ export function Try() {
                 danger
                 busy="Signing as Ben, twice"
                 run={async () => {
-                  const ben = signerOf(s!, "ben");
-                  await removeDestination(ben).catch(unless(4)); // 4: already deleted
-                  await setDestination(ben, evmDestination(6, s!.thief));
+                  const [ben, carrier] = [await asBen(), signerOf(s!, "nadia")];
+                  await removeDestination(ben, carrier).catch(unless(4)); // 4: already deleted
+                  await setDestination(ben, evmDestination(6, s!.thief), carrier);
                   save({ ...s!, attack: "replace" });
                 }}
               >
                 Delete his entry and register mine
               </Act>
+              <Act
+                danger
+                busy="Signing as the admin"
+                run={async () => {
+                  const thief = Keypair.random().publicKey();
+                  await requestChange(s!.treasury!, signerOf(s!, "nadia"), { tag: "Approvers", values: [[thief], 1] });
+                  save({ ...s!, attack: "admin" });
+                }}
+              >
+                Make myself the only approver
+              </Act>
             </div>
           ) : (
-            <p className="note">
-              {s.attack === "change"
-                ? `The registry took the request and made it wait ${minutes} minutes, in public. Ben can cancel it. Now pay everyone and see where his money goes.`
-                : `Ben’s entry is gone and yours has to wait ${minutes} minutes. Now pay everyone and see what the treasury does with his line.`}
-            </p>
+            <div className="note">
+              {s.attack === "change" && (
+                <p>
+                  The registry took the request and made it wait {minutes} minutes, in public. Ben can cancel it. Now pay everyone
+                  and see where his money goes.
+                </p>
+              )}
+              {s.attack === "replace" && (
+                <p>
+                  Ben’s entry is gone and yours has to wait {minutes} minutes. Now pay everyone and see what the treasury does with
+                  his line.
+                </p>
+              )}
+              {s.attack === "admin" && !s.objected && (
+                <>
+                  <p>The treasury announced your change and makes it wait {adminMinutes} minutes. Until then an approver can stop it.</p>
+                  <Act
+                    busy="Signing as Omar"
+                    run={async () => {
+                      await objectToChange(s.treasury!, signerOf(s, "omar"));
+                      save({ ...s, objected: true });
+                    }}
+                  >
+                    Object as Omar
+                  </Act>
+                </>
+              )}
+              {s.attack === "admin" && s.objected && <p>Omar objected, and your change is gone. The payroll is still approved, so pay everyone.</p>}
+            </div>
           )}
           <Act
             busy="Paying"
@@ -133,6 +221,8 @@ export function Try() {
         <p>
           {s?.attack === "change" && "The theft failed: Ben’s pay went to the address the approvers saw. "}
           {s?.attack === "replace" && "The theft failed: Ben’s line was held and his money never left the treasury. "}
+          {s?.attack === "admin" && s.objected && "The takeover failed: Omar stopped it. "}
+          {s?.attack === "admin" && !s.objected && "The takeover is still waiting. Omar can object on the treasury’s page. "}
           {live.txs[0] && <Ext href={explorerTx(live.txs[0])}>The payout transaction</Ext>}
         </p>
       ),
@@ -145,9 +235,27 @@ export function Try() {
             Circle confirms each burn and mints the USDC on the other chain, usually in under a minute. The balances on the sheet
             come from Base and Arbitrum themselves.
           </p>
+          {(s?.attack === "change" || s?.attack === "replace") && !s.cancelled && (
+            <div className="note">
+              <p>
+                The thief’s change is still waiting. Ben sees it in the registry and cancels it
+                {s.ben.secret ? "." : ". You played him with your own wallet, so do that before it takes effect."}
+              </p>
+              <Act
+                busy="Signing as Ben"
+                run={async () => {
+                  await cancelChange(await asBen(), signerOf(s, "nadia"));
+                  save({ ...s, cancelled: true });
+                }}
+              >
+                Cancel it as Ben
+              </Act>
+            </div>
+          )}
+          {s?.cancelled && <p className="ok">Cancelled. The thief has nothing left to wait for.</p>}
           <p className="actions">
             <a href={`#/treasury/${s?.treasury}`}>Open your treasury</a>
-            <Act quiet busy="Clearing" run={async () => setSandbox(undefined)}>
+            <Act quiet busy="Clearing" run={async () => save(undefined)}>
               Start over with a new company
             </Act>
           </p>
@@ -183,24 +291,16 @@ export function Try() {
 function Draft({ s }: { s?: Sandbox }) {
   return (
     <Sheet title="December payroll" note="3 people">
-      {PAY.map(({ person, amount }) => (
-        <li className="row" key={person}>
+      {PAY.map(({ member, amount }) => (
+        <li className="row" key={member}>
           <span className="who">
-            <b>{PEOPLE[person].name}</b>
+            <b>{TEAM[member].name}</b>
           </span>
           <span className="amount">{formatUsdc(amount)}</span>
-          {s?.registered ? (
-            <Where
-              d={
-                person === "ana"
-                  ? stellarDestination(signerOf(s, "ana").address)
-                  : evmDestination(person === "ben" ? 6 : 3, person === "ben" ? s.evm.ben : s.evm.chloe)
-              }
-            />
-          ) : (
-            <span className="state">{PEOPLE[person].role}</span>
-          )}
-          <span className="state">{s?.registered ? "Signed by them" : "No destination yet"}</span>
+          {s?.registered ? <Where d={wishOf(s, member)} /> : <span className="state">{TEAM[member].role}</span>}
+          <span className="state">
+            {!s?.registered ? "No destination yet" : member === "ben" ? "Signed with an Ethereum wallet" : "Signed with a Stellar account"}
+          </span>
         </li>
       ))}
       <li className="row total">

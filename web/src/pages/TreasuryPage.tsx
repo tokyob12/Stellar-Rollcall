@@ -5,8 +5,9 @@ import { useSession } from "../lib/session";
 import {
   buyTestUsdc,
   explorerContract,
+  type Config,
   getDestination,
-  getRun,
+  getRuns,
   getTreasury,
   pause,
   propose,
@@ -15,22 +16,27 @@ import {
   type TreasuryState,
   unpause,
 } from "../lib/stellar";
+import { movedSince } from "../lib/moved";
+import { addressOf, PAY, TEAM } from "../lib/sandbox";
 import { myTreasuries, rememberTreasury } from "../lib/store";
+import { PendingChange, RequestChange } from "../ui/AdminChange";
 import { Act, Ext, Where, Who } from "../ui/bits";
-import { Sheet } from "../ui/RunSheet";
+import { NewAddress, Sheet } from "../ui/RunSheet";
 import { short } from "../lib/format";
 import { deployment } from "../lib/stellar";
 
-export const runState = (r: Run, threshold: number): string => {
-  if (r.status === 3) return "Cancelled";
-  if (r.status === 2) {
-    const n = (s: number) => r.line_status.filter((x) => x === s).length;
-    const parts = [`${n(1)} paid`, n(2) && `${n(2)} held`, n(3) && `${n(3)} not sent`].filter(Boolean);
-    return parts.join(", ");
-  }
+/** Approvals of people who have since been removed no longer count. */
+export const countedApprovals = (r: Run, c: Config) => r.approvals.filter((a) => c.approvers.includes(a));
+
+export const runState = (r: Run, c: Config): string => {
+  const n = (s: number) => r.line_status.filter((x) => x === s).length;
+  const outcome = [`${n(1)} paid`, n(2) && `${n(2)} held`, n(3) && `${n(3)} not sent`].filter(Boolean).join(", ");
+  if (r.status === 3) return r.next_line > 0 ? `Cancelled after ${outcome}` : "Cancelled";
+  if (r.status === 2) return outcome;
   if (r.status === 1) return `Paying, ${r.next_line} of ${r.lines.length} done`;
   if (Number(r.expires_at) < Date.now() / 1000) return "Expired";
-  return r.approvals.length >= threshold ? "Ready to pay" : `${r.approvals.length} of ${threshold} approvals`;
+  const approvals = countedApprovals(r, c).length;
+  return approvals >= c.threshold ? "Ready to pay" : `${approvals} of ${c.threshold} approvals`;
 };
 
 export function TreasuryPage({ id }: { id: string }) {
@@ -44,9 +50,7 @@ export function TreasuryPage({ id }: { id: string }) {
       const state = await getTreasury(id);
       setT(state);
       setError(undefined);
-      const ids = Array.from({ length: Math.min(10, state.runCount) }, (_, i) => state.runCount - i);
-      const found = await Promise.all(ids.map(async (n) => ({ id: n, run: await getRun(id, n) })));
-      setRuns(found.filter((r): r is { id: number; run: Run } => !!r.run));
+      setRuns(await getRuns(id, state.runCount + 1));
     } catch (e) {
       setError((e as Error).message);
     }
@@ -68,7 +72,8 @@ export function TreasuryPage({ id }: { id: string }) {
 
   const approver = !!signer && t.config.approvers.includes(signer.address);
   const admin = signer?.address === t.config.admin;
-  const left = t.config.daily_limit - t.window.spent;
+  const c = t.config;
+  const left = c.daily_limit - t.spent;
   const others = [...new Set([deployment.treasury, ...myTreasuries()])].filter((x) => x !== id);
 
   return (
@@ -81,6 +86,7 @@ export function TreasuryPage({ id }: { id: string }) {
         {id === deployment.treasury && " is the demo treasury. You can look but not approve."}
         {t.paused && <mark className="held">Paused</mark>}
       </p>
+      {t.change && <PendingChange id={id} config={t.config} pending={t.change} signer={signer} reload={load} />}
 
       <dl className="facts across">
         <div>
@@ -94,8 +100,12 @@ export function TreasuryPage({ id }: { id: string }) {
           <dd>{formatUsdc(t.config.max_per_run)}</dd>
         </div>
         <div>
-          <dt>Left today</dt>
+          <dt>Left of the daily limit</dt>
           <dd>{formatUsdc(left > 0n ? left : 0n)}</dd>
+        </div>
+        <div>
+          <dt>Admin changes wait</dt>
+          <dd>{duration(Number(t.config.admin_delay_secs))}</dd>
         </div>
         <div>
           <dt>Approvers</dt>
@@ -116,13 +126,13 @@ export function TreasuryPage({ id }: { id: string }) {
             </a>
             <span className="amount">{formatUsdc(run.total)}</span>
             <span>{run.lines.length} people</span>
-            <span className="state">{runState(run, t.config.threshold)}</span>
+            <span className="state">{runState(run, c)}</span>
           </li>
         ))}
       </Sheet>
 
       {approver && !t.paused ? (
-        <NewRun id={id} onDone={load} />
+        <NewRun id={id} earlier={runs} onDone={load} />
       ) : (
         !t.paused && (
           <p className="note">
@@ -159,8 +169,12 @@ export function TreasuryPage({ id }: { id: string }) {
             </Act>
           )}
         </div>
-        <p>Any approver can pause. Only the admin can resume. Money leaves only through an approved run, but the admin can change the approvers, the limits and the contract code, so the admin should be a multisig account.</p>
+        <p>
+          Any approver can pause, and only the admin can resume. Money leaves only through an approved run. The admin can change the
+          approvers, the limits and the contract code, but each change waits first and the approvers can stop it.
+        </p>
       </section>
+      {admin && <RequestChange key={String([c.approvers, c.threshold, c.max_per_run, c.daily_limit])} id={id} config={c} signer={signer} reload={load} />}
 
       <section>
         <h2>Other treasuries</h2>
@@ -181,8 +195,8 @@ export function TreasuryPage({ id }: { id: string }) {
   );
 }
 
-function NewRun({ id, onDone }: { id: string; onDone: () => Promise<void> }) {
-  const { signer, sandbox, signers, learnNames } = useSession();
+function NewRun({ id, earlier, onDone }: { id: string; earlier: { run: Run }[]; onDone: () => Promise<void> }) {
+  const { signer, sandbox, learnNames } = useSession();
   const [reference, setReference] = useState("");
   const [text, setText] = useState("");
   const [checked, setChecked] = useState<{ row: PayRow; destination?: Destination; pending: boolean }[]>();
@@ -190,8 +204,7 @@ function NewRun({ id, onDone }: { id: string; onDone: () => Promise<void> }) {
   const missing = checked?.filter((c) => !c.destination) ?? [];
 
   const example = () => {
-    const pick = signers.filter((s) => ["Ana", "Ben", "Chloe"].includes(s.label));
-    setText(pick.map((s, i) => `${s.label}, ${s.address}, ${[12, 8.5, 5][i]}`).join("\n"));
+    setText(PAY.map(({ member }, i) => `${TEAM[member].name}, ${addressOf(sandbox!, member)}, ${[12, 8.5, 5][i]}`).join("\n"));
     setChecked(undefined);
   };
 
@@ -203,7 +216,7 @@ function NewRun({ id, onDone }: { id: string; onDone: () => Promise<void> }) {
         <input value={reference} maxLength={64} onChange={(e) => setReference(e.target.value)} placeholder="January payroll" />
       </label>
       <label className="field">
-        Who gets paid: name, Stellar account, amount
+        Who gets paid: name, the account they sign with, amount
         <textarea
           rows={6}
           spellCheck={false}
@@ -212,7 +225,7 @@ function NewRun({ id, onDone }: { id: string; onDone: () => Promise<void> }) {
             setText(e.target.value);
             setChecked(undefined);
           }}
-          placeholder={"Ana, GABC…, 1200\nBen, GDEF…, 950.50"}
+          placeholder={"Ana, GABC…, 1200\nBen, 0x12AB…, 950.50"}
         />
         <small>Paste from a spreadsheet or CSV. Up to 40 people. Destinations come from the registry, so there are none to enter.</small>
       </label>
@@ -251,9 +264,7 @@ function NewRun({ id, onDone }: { id: string; onDone: () => Promise<void> }) {
                 <span className="who">{row.name ? <b>{row.name}</b> : <span className="addr">{short(row.address)}</span>}</span>
                 <span className="amount">{formatUsdc(row.amount)}</span>
                 {destination ? <Where d={destination} /> : <span>Not registered</span>}
-                <span className={destination && !pending ? "state" : "state held"}>
-                  {!destination ? "Ask them to open Get paid first" : pending ? "Has a change waiting. Ask them if it is theirs." : "Signed by them"}
-                </span>
+                <Signed by={row.address} destination={destination} pending={pending} earlier={earlier} />
               </li>
             ))}
             <li className="row total">
@@ -268,7 +279,7 @@ function NewRun({ id, onDone }: { id: string; onDone: () => Promise<void> }) {
             disabled={missing.length > 0}
             run={async () => {
               learnNames(Object.fromEntries(checked.filter((c) => c.row.name).map((c) => [c.row.address, c.row.name])));
-              const { value } = await propose(id, signer!, reference, checked.map((c) => ({ recipient: c.row.address, amount: c.row.amount })));
+              const { value } = await propose(id, signer!, reference, checked.map((c) => ({ who: c.row.address, amount: c.row.amount })));
               rememberTreasury(id);
               await onDone();
               location.hash = `#/run/${id}/${value}`;
@@ -297,4 +308,13 @@ function NewRun({ id, onDone }: { id: string; onDone: () => Promise<void> }) {
       )}
     </section>
   );
+}
+
+/** What finance should know about a person's destination before proposing. */
+function Signed(props: { by: string; destination?: Destination; pending: boolean; earlier: { run: Run }[] }) {
+  const { by, destination, pending, earlier } = props;
+  if (!destination) return <span className="state held">Ask them to open Get paid first</span>;
+  if (pending) return <span className="state held">Has a change waiting. Ask them if it is theirs.</span>;
+  const since = movedSince(earlier, by, destination);
+  return since ? <NewAddress since={since} /> : <span className="state">Signed by them</span>;
 }

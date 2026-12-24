@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { CHAINS } from "../lib/chains";
 import { type Destination, evmDestination, stellarDestination } from "../lib/destination";
-import { duration } from "../lib/format";
+import { duration, short } from "../lib/format";
 import { useSession } from "../lib/session";
 import {
   addUsdcTrustline,
@@ -10,16 +10,20 @@ import {
   deployment,
   explorerTx,
   getDestination,
+  type Owner,
   type PendingChange,
   removeDestination,
   setDestination,
 } from "../lib/stellar";
 import { Act, Ext, Where } from "../ui/bits";
+import { EvmWallets, useEvmWallets } from "../ui/EvmWallets";
 
 const cooldown = duration(deployment.registry_cooldown_secs);
 
 export function Join() {
-  const { signer, connect, openTestAccount } = useSession();
+  const { signer, evm } = useSession();
+  const [picking, setPicking] = useState(false);
+  const me = evm ?? signer;
   return (
     <div className="page narrow">
       <h1>Choose where you get paid</h1>
@@ -27,28 +31,63 @@ export function Join() {
         Your signature is the only thing that can set this. Anyone paying you through Rollcall will use it, whatever they are told
         by email.
       </p>
-      {signer ? (
-        <Mine key={signer.address} />
+      {!me || picking ? (
+        <Pick done={() => setPicking(false)} />
       ) : (
-        <div className="choices">
-          <Act busy="Waiting for your wallet" run={connect}>
-            Connect a Stellar wallet
-          </Act>
-          <Act quiet busy="Opening a test account" run={openTestAccount}>
-            Use a throwaway test account
-          </Act>
-        </div>
+        <>
+          <p className="copy">
+            <span>
+              Signing as <b>{me.label}</b> <span className="addr">{short(me.address)}</span>
+            </span>
+            <button type="button" className="quiet" onClick={() => setPicking(true)}>
+              Use another account
+            </button>
+          </p>
+          <Mine key={me.address} me={me} />
+        </>
       )}
     </div>
   );
 }
 
-function Mine() {
-  const { signer, learnNames } = useSession();
-  const me = signer!;
+function Pick({ done }: { done: () => void }) {
+  const { signers, choose, connect, connectEvm, leaveEvm, openTestAccount } = useSession();
+  const wallets = useEvmWallets();
+  return (
+    <section>
+      <h2>Which account signs for you?</h2>
+      <div className="choices">
+        <EvmWallets wallets={wallets ?? []} verb="Use" use={async (w) => { await connectEvm(w); done(); }} />
+        <Act busy="Waiting for your wallet" run={async () => { await connect(); leaveEvm(); done(); }}>
+          Use a Stellar wallet
+        </Act>
+        {signers.map((s) => (
+          <button key={s.address} type="button" className="quiet" onClick={() => { choose(s.address); leaveEvm(); done(); }}>
+            Use {s.label}
+          </button>
+        ))}
+        {!signers.some((s) => s.label === "Test account") && (
+          <Act quiet busy="Opening a test account" run={async () => { await openTestAccount(); leaveEvm(); done(); }}>
+            Use a throwaway test account
+          </Act>
+        )}
+      </div>
+      <p>
+        {wallets?.length === 0
+          ? "MetaMask and other Ethereum wallets work too, but this browser has none installed."
+          : "With an Ethereum wallet you sign a short text. It is free, and you need no Stellar account."}
+      </p>
+    </section>
+  );
+}
+
+function Mine({ me }: { me: Owner }) {
+  const { learnNames, carrier } = useSession();
+  const inWriting = "signText" in me;
+  const home = inWriting ? "6" : "stellar"; // where their own address works
   const [entry, setEntry] = useState<{ current?: Destination; pending?: PendingChange }>();
   const [loadError, setLoadError] = useState<string>();
-  const [chain, setChain] = useState("stellar");
+  const [chain, setChain] = useState(home);
   const [address, setAddress] = useState("");
   const [sent, setSent] = useState<{ hash: string; waits: boolean }>();
   const [trust, setTrust] = useState<"yes" | "no-trustline" | "no-account">();
@@ -63,7 +102,9 @@ function Mine() {
   }, [me.address]);
   useEffect(() => void load(), [load]);
 
-  const target = (chain === "stellar" ? address.trim() || me.address : address).trim();
+  // Their own account can receive on the chains it exists on.
+  const own = inWriting === (chain !== "stellar");
+  const target = address.trim() || (own ? me.address : "");
   useEffect(() => {
     setTrust(undefined);
     if (chain !== "stellar" || !/^[GCMW][A-Z2-7]{55,68}$/.test(target)) return;
@@ -77,6 +118,7 @@ function Mine() {
   if (loadError) return <p className="error">Could not read the registry: {loadError}</p>;
   if (!entry) return <p>Reading the registry</p>;
   const name = CHAINS.find((c) => String(c.domain) === chain)?.name ?? "Stellar";
+  const helper = () => (inWriting ? carrier() : undefined);
 
   return (
     <>
@@ -96,7 +138,7 @@ function Mine() {
               {duration(Number(entry.pending.effective_at) - Date.now() / 1000)}. If you did not ask for it, cancel it and move
               this account to a new key.
             </p>
-            <Act danger busy="Cancelling" run={async () => { await cancelChange(me); await load(); }}>
+            <Act danger busy="Cancelling" run={async () => { await cancelChange(me, await helper()); await load(); }}>
               Cancel the change
             </Act>
           </div>
@@ -124,20 +166,19 @@ function Mine() {
           <input
             value={address}
             onChange={(e) => setAddress(e.target.value)}
-            placeholder={chain === "stellar" ? me.address : "0x"}
+            placeholder={own ? me.address : chain === "stellar" ? "G" : "0x"}
             spellCheck={false}
             autoComplete="off"
           />
           <small>
-            {chain === "stellar"
-              ? "Leave it empty to be paid to the account you are signing with."
-              : "Use a wallet you control yourself. Many exchanges do not credit money that arrives through a bridge."}
+            {own && "Leave it empty to be paid to the account you are signing with. "}
+            {chain !== "stellar" && "Use a wallet you control yourself. Many exchanges do not credit money that arrives through a bridge."}
           </small>
         </label>
         {trust === "no-trustline" && (
           <div className="note">
             <p>That Stellar account does not accept USDC yet, so payments to it would fail.</p>
-            {target === me.address && (
+            {!inWriting && target === me.address && (
               <Act quiet busy="Adding USDC" run={async () => { await addUsdcTrustline(me); setTrust("yes"); }}>
                 Accept USDC on this account
               </Act>
@@ -150,11 +191,17 @@ function Mine() {
             ? `Changes wait ${cooldown} before they take effect, so a stolen key can’t redirect your next payday.`
             : `The first one works at once. Later changes wait ${cooldown}, so a stolen key can’t redirect your payday.`}
         </p>
+        {inWriting && (
+          <p>
+            {me.label} will show you the request in plain words. A throwaway Stellar account in this browser then sends it and pays
+            the network fee.
+          </p>
+        )}
         <Act
-          busy="Signing"
+          busy={me.kind === "wallet" ? `Waiting for ${me.label}` : "Signing"}
           run={async () => {
             const d = chain === "stellar" ? stellarDestination(target) : evmDestination(Number(chain), target);
-            const { hash } = await setDestination(me, d);
+            const { hash } = await setDestination(me, d, await helper());
             const after = await getDestination(me.address);
             setSent({ hash, waits: !!after.pending });
             setEntry(after);
@@ -173,6 +220,7 @@ function Mine() {
 
       <section>
         <h2>Give this to whoever pays you</h2>
+        <p>It tells them who you are, not where to send money. Nobody can redirect your pay with it.</p>
         <p className="copy">
           <code>{me.address}</code>
           <Act quiet busy="Copied" run={async () => { await navigator.clipboard.writeText(me.address); await new Promise((r) => setTimeout(r, 900)); }}>
@@ -181,7 +229,7 @@ function Mine() {
         </p>
         {entry.current && (
           <p>
-            <Act quiet busy="Deleting" run={async () => { await removeDestination(me); setSent(undefined); await load(); }}>
+            <Act quiet busy="Deleting" run={async () => { await removeDestination(me, await helper()); setSent(undefined); await load(); }}>
               Delete my entry
             </Act>
           </p>

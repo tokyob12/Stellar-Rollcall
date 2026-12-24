@@ -12,8 +12,8 @@ export function Home() {
         <div className="pitch">
           <h1>Pay the whole team at once. Everyone picks their own chain.</h1>
           <p>
-            Keep one USDC treasury on Stellar. Each person signs where they want to be paid, on Stellar or seven other chains.
-            One approved run pays them all, and nobody else can change where the money goes.
+            Keep one USDC treasury on Stellar. Each person signs where they want to be paid, on Stellar or seven other chains, and
+            MetaMask is enough to sign. One approved run pays them all, and nobody else can change where the money goes.
           </p>
           <p className="actions">
             <a className="button" href="#/try">
@@ -40,7 +40,10 @@ export function Home() {
         <ol className="steps">
           <li>
             <h3>The team answers</h3>
-            <p>Each person signs their own destination once. Payers can read it and never write it.</p>
+            <p>
+              Each person signs their own destination once, with a Stellar account or an Ethereum wallet. With Ethereum it is a
+              free text to sign. Payers can read the answer and never write it.
+            </p>
           </li>
           <li>
             <h3>Finance lists names and amounts</h3>
@@ -57,7 +60,7 @@ export function Home() {
       </section>
 
       <section className="band">
-        <h2>What happens when someone tries to redirect a salary</h2>
+        <h2>What happens when someone tries to steal a salary</h2>
         <table>
           <thead>
             <tr>
@@ -81,6 +84,10 @@ export function Home() {
             <tr>
               <td>Change it between approval and payment</td>
               <td>The line no longer matches what approvers signed, so it is held. Everyone else is still paid.</td>
+            </tr>
+            <tr>
+              <td>Steal the treasury’s admin key and swap the approvers or the code</td>
+              <td>Every admin change waits in public first. If the approvers object, it is dropped.</td>
             </tr>
           </tbody>
         </table>

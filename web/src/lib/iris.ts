@@ -2,6 +2,7 @@
 import { Buffer } from "buffer";
 import { type Chain, chainOf, MESSAGE_TRANSMITTER } from "./chains";
 import { type Destination, evmAddress } from "./destination";
+import { findEvmWallets } from "./evm";
 
 const IRIS = "https://iris-api-sandbox.circle.com";
 const STELLAR_DOMAIN = 27;
@@ -98,17 +99,13 @@ export function encodeReceiveMessage(message: string, attestation: string): stri
   return `0x57ecfd28${word(64)}${word(64 + m.length / 2)}${m}${bytes(attestation)}`;
 }
 
-interface Eip1193 {
-  request(a: { method: string; params?: unknown[] }): Promise<unknown>;
-}
-
 /**
  * The fallback when Circle's forwarder does not deliver: any wallet with a
  * little gas can submit the attested message itself. The money can only go to
  * the recipient named in the message.
  */
 export async function deliverWithWallet(domain: number, message: string, attestation: string): Promise<string> {
-  const eth = (window as unknown as { ethereum?: Eip1193 }).ethereum;
+  const eth = (await findEvmWallets())[0]?.provider;
   const chain = chainOf(domain);
   if (!chain) throw new Error(`Unknown CCTP domain ${domain}`);
   if (!eth) throw new Error("No EVM wallet found in this browser. Install one such as MetaMask, then try again.");

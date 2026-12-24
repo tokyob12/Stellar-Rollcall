@@ -1,8 +1,9 @@
 /** Who is signing. Shared by every page through the header. */
 import { Keypair } from "@stellar/stellar-sdk";
-import demoRun from "../../../deployments/demo-run.json";
 import { createContext, type ReactNode, useCallback, useContext, useMemo, useState } from "react";
-import { loadSandbox, PEOPLE, type Person, type Sandbox, saveSandbox, signerOf } from "./sandbox";
+import demoRun from "../../../deployments/demo-run.json";
+import { connectEvmWallet, type EvmWallet, type TextSigner } from "./evm";
+import { addressOf, loadSandbox, type Member, type Sandbox, saveSandbox, stellarTeam, TEAM } from "./sandbox";
 import { fundWithFriendbot, type Signer, testSigner } from "./stellar";
 import { names, rememberNames, saveTestKey, testKey } from "./store";
 import { connectWallet } from "./wallet";
@@ -13,6 +14,12 @@ interface Session {
   choose(address: string): void;
   connect(): Promise<Signer>;
   openTestAccount(): Promise<Signer>;
+  /** An Ethereum wallet. It can sign for its owner's payouts, not for treasuries. */
+  evm?: TextSigner;
+  connectEvm(w: EvmWallet): Promise<TextSigner>;
+  leaveEvm(): void;
+  /** A throwaway Stellar account that carries signed texts and pays the fee. */
+  carrier(): Promise<Signer>;
   sandbox?: Sandbox;
   setSandbox(s: Sandbox | undefined): void;
   nameOf(address: string): string | undefined;
@@ -24,6 +31,7 @@ const Ctx = createContext<Session | undefined>(undefined);
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [wallet, setWallet] = useState<Signer>();
+  const [evm, setEvm] = useState<TextSigner>();
   const [test, setTest] = useState<Signer | undefined>(() => {
     const k = testKey();
     return k ? testSigner(k, "Test account") : undefined;
@@ -33,9 +41,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [book, setBook] = useState(names);
 
   const signers = useMemo(() => {
-    const people = sandbox?.treasury ? (Object.keys(PEOPLE) as Person[]).map((p) => signerOf(sandbox, p)) : [];
-    return [wallet, test, ...people].filter((s): s is Signer => !!s);
+    const team = sandbox?.treasury ? stellarTeam(sandbox) : [];
+    return [wallet, ...team, test].filter((s): s is Signer => !!s);
   }, [wallet, test, sandbox]);
+
+  const teamNames = useMemo(() => {
+    if (!sandbox) return {};
+    const team = (Object.keys(TEAM) as Member[]).map((m) => [addressOf(sandbox, m), TEAM[m].name]);
+    return { ...Object.fromEntries(team), ...(!sandbox.ben.secret && { [sandbox.ben.address]: "Ben (you)" }) } as Record<string, string>;
+  }, [sandbox]);
 
   const setSandbox = useCallback((s: Sandbox | undefined) => {
     saveSandbox(s);
@@ -45,6 +59,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     rememberNames(add);
     setBook(names());
   }, []);
+
+  const carrier = async () => {
+    if (test) return test;
+    const kp = Keypair.random();
+    await fundWithFriendbot(kp.publicKey());
+    saveTestKey(kp.secret());
+    const s = testSigner(kp.secret(), "Test account");
+    setTest(s);
+    return s;
+  };
 
   const value: Session = {
     signers,
@@ -57,21 +81,21 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       return s;
     },
     async openTestAccount() {
-      if (test) {
-        setChosen(test.address);
-        return test;
-      }
-      const kp = Keypair.random();
-      await fundWithFriendbot(kp.publicKey());
-      saveTestKey(kp.secret());
-      const s = testSigner(kp.secret(), "Test account");
-      setTest(s);
+      const s = await carrier();
       setChosen(s.address);
       return s;
     },
+    evm,
+    async connectEvm(w) {
+      const s = await connectEvmWallet(w);
+      setEvm(s);
+      return s;
+    },
+    leaveEvm: () => setEvm(undefined),
+    carrier,
     sandbox,
     setSandbox,
-    nameOf: (a) => signers.find((s) => s.address === a && s.kind === "test" && s.label !== "Test account")?.label ?? book[a] ?? demoNames[a],
+    nameOf: (a) => teamNames[a] ?? book[a] ?? demoNames[a],
     learnNames,
   };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

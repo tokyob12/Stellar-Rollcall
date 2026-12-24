@@ -14,13 +14,15 @@ export interface LiveRun {
 }
 
 const POLL_MS = 5000;
+const NOTHING = { missing: false, txs: [], deliveries: [] };
 
 /** Reads a run and follows its payouts until everything has landed. */
 export function useRun(treasury?: string, runId?: number): LiveRun {
-  const [state, setState] = useState<Omit<LiveRun, "refresh">>({ missing: false, txs: [], deliveries: [] });
+  const [state, setState] = useState<Omit<LiveRun, "refresh">>(NOTHING);
   const [tick, setTick] = useState(0);
   const searched = useRef<string>(undefined);
 
+  useEffect(() => setState(NOTHING), [treasury, runId]);
   useEffect(() => {
     if (!treasury || !runId) return;
     let live = true;
@@ -31,7 +33,7 @@ export function useRun(treasury?: string, runId?: number): LiveRun {
         const run = await getRun(treasury, runId);
         if (!live) return;
         if (!run) {
-          setState({ missing: true, txs: [], deliveries: [] });
+          setState({ ...NOTHING, missing: true });
           return;
         }
         let txs = knownTxs(treasury, runId);

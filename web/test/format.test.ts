@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { nextChunk } from "../src/lib/chunk";
 import { describeDestination, evmDestination, sameDestination, stellarDestination } from "../src/lib/destination";
 import { explain, registryErrors, treasuryErrors } from "../src/lib/errors";
-import { formatUsdc, parsePayList, parseUsdc } from "../src/lib/format";
+import { duration, formatUsdc, parsePayList, parseUsdc } from "../src/lib/format";
 import { encodeReceiveMessage, matchDeliveries } from "../src/lib/iris";
 
 const G = "GAPRSOKLYIODD35V7QAMMEBZ4VCOKIT7HCOEBO7AUNLHYLJEKULK3XGU";
@@ -20,11 +20,21 @@ describe("amounts", () => {
   });
 });
 
+it("says how long in two units at most", () => {
+  expect([45, 600, 605, 86_400, 95_000].map(duration)).toEqual(["45 s", "10 min", "10 min 5 s", "1 d", "1 d 2 h"]);
+});
+
 describe("pay list", () => {
   it("reads names, headers, semicolons and quotes", () => {
     const { rows, errors } = parsePayList(`name,address,amount\nAna, ${G}, 10\n"Ben";${C};2.5\n\n${G}\t1`);
     expect(errors).toEqual([]);
     expect(rows.map((r) => [r.name, r.amount])).toEqual([["Ana", 100_000_000n], ["Ben", 25_000_000n], ["", 10_000_000n]]);
+  });
+  it("takes people who sign with an Ethereum account", () => {
+    const checksummed = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
+    const { rows, errors } = parsePayList(`Ben, ${checksummed}, 3\n${checksummed.replace("5aA", "5aa")}, 3`);
+    expect(rows).toEqual([{ name: "Ben", address: checksummed.toLowerCase(), amount: 30_000_000n }]);
+    expect(errors).toHaveLength(1); // a capital was wrong, so a character may be too
   });
   it("names the line that is wrong", () => {
     const { rows, errors } = parsePayList(`${G}, 10\nnobody, 5\n${G}\n${G}, ten`);
@@ -43,6 +53,7 @@ describe("destinations", () => {
   it("refuses the zero address and malformed input", () => {
     expect(() => evmDestination(6, `0x${"0".repeat(40)}`)).toThrow(/zero/);
     expect(() => evmDestination(6, "0x12")).toThrow();
+    expect(() => evmDestination(6, "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1Beaed")).toThrow(/wrong character/);
     expect(() => stellarDestination(EVM)).toThrow();
   });
 });
@@ -86,7 +97,7 @@ describe("splitting a run", () => {
   ];
   it("stays under what testnet accepts", () => {
     expect(nextChunk(lines(20, 0), 0)).toBe(6);
-    expect(nextChunk(lines(0, 40), 0)).toBe(24);
+    expect(nextChunk(lines(0, 40), 0)).toBe(23);
     expect(nextChunk(lines(3, 2), 0)).toBe(5);
     expect(nextChunk(lines(3, 2), 4)).toBe(1);
   });

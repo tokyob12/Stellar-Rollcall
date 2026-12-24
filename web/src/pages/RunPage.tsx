@@ -1,20 +1,22 @@
 import { useEffect, useState } from "react";
 import { duration } from "../lib/format";
 import { useSession } from "../lib/session";
-import { approve, cancelRun, type Config, executeRun, explorerTx, getTreasury } from "../lib/stellar";
+import { approve, cancelRun, type Config, executeRun, explorerTx, getRuns, getTreasury, type Run } from "../lib/stellar";
 import { rememberTx } from "../lib/store";
 import { useRun } from "../lib/useRun";
 import { Act, Ext, Who } from "../ui/bits";
 import { RunSheet } from "../ui/RunSheet";
-import { runState } from "./TreasuryPage";
+import { countedApprovals, runState } from "./TreasuryPage";
 
 export function RunPage({ treasury, runId }: { treasury: string; runId: number }) {
   const { signer } = useSession();
   const live = useRun(treasury, runId);
   const [config, setConfig] = useState<Config>();
+  const [earlier, setEarlier] = useState<{ run: Run }[]>();
   useEffect(() => {
     getTreasury(treasury).then((t) => setConfig(t.config), () => {});
-  }, [treasury]);
+    getRuns(treasury, runId).then(setEarlier, () => {});
+  }, [treasury, runId]);
 
   const { run } = live;
   if (live.missing) {
@@ -31,11 +33,11 @@ export function RunPage({ treasury, runId }: { treasury: string; runId: number }
     return <div className="page">{live.error ? <p className="error">{live.error}</p> : "Reading the run from Stellar"}</div>;
   }
 
-  const counted = run.approvals.filter((a) => config.approvers.includes(a));
+  const counted = countedApprovals(run, config);
   const ready = counted.length >= config.threshold;
   const expired = run.status === 0 && Number(run.expires_at) < Date.now() / 1000;
   const canApprove = run.status === 0 && !expired && !!signer && config.approvers.includes(signer.address) && !run.approvals.includes(signer.address);
-  const canCancel = run.status === 0 && !!signer && config.approvers.includes(signer.address);
+  const canCancel = run.status < 2 && !!signer && config.approvers.includes(signer.address);
   const canPay = !!signer && ((run.status === 0 && ready && !expired) || run.status === 1);
 
   return (
@@ -45,10 +47,10 @@ export function RunPage({ treasury, runId }: { treasury: string; runId: number }
       </p>
       <h1>{run.reference || `Run ${runId}`}</h1>
       <p className="lede">
-        {runState(run, config.threshold)}
+        {runState(run, config)}
         {run.status === 0 && !expired && `. Expires in ${duration(Number(run.expires_at) - Date.now() / 1000)}.`}
       </p>
-      <RunSheet run={run} deliveries={live.deliveries} title={`Run ${runId}`} />
+      <RunSheet run={run} deliveries={live.deliveries} title={`Run ${runId}`} earlier={earlier} />
       <div className="choices">
         {canApprove && (
           <Act busy="Signing" run={async () => { await approve(treasury, signer!, runId); live.refresh(); }}>
@@ -68,7 +70,7 @@ export function RunPage({ treasury, runId }: { treasury: string; runId: number }
         )}
         {canCancel && (
           <Act quiet busy="Cancelling" run={async () => { await cancelRun(treasury, signer!, runId); live.refresh(); }}>
-            Cancel the run
+            {run.status === 1 ? "Cancel the rest" : "Cancel the run"}
           </Act>
         )}
       </div>

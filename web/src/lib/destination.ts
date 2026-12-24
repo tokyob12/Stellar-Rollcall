@@ -2,15 +2,15 @@ import { StrKey } from "@stellar/stellar-sdk";
 import { Buffer } from "buffer";
 import type { Destination } from "../contracts/registry";
 import { chainOf } from "./chains";
+import { hasTypo, isEvmAddress } from "./evm";
 import { short } from "./format";
 
 export type { Destination };
 
 export function evmDestination(domain: number, address: string): Destination {
   const a = address.trim();
-  if (!/^0x[0-9a-fA-F]{40}$/.test(a)) {
-    throw new Error("That is not a wallet address. It should be 0x followed by 40 characters.");
-  }
+  if (!isEvmAddress(a)) throw new Error("That is not a wallet address. It should be 0x followed by 40 characters.");
+  if (hasTypo(a)) throw new Error("That address has a wrong character in it. Copy it from your wallet again.");
   if (/^0x0{40}$/.test(a)) throw new Error("That is the zero address. Money sent there is lost.");
   return { tag: "Cctp", values: [domain, Buffer.from(a.slice(2).toLowerCase().padStart(64, "0"), "hex")] };
 }

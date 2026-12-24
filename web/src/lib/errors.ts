@@ -6,6 +6,9 @@ export const registryErrors: Record<number, string> = {
   4: "This account has no destination yet.",
   5: "There is no pending change to cancel.",
   6: "You already get paid there.",
+  7: "That signature is out of date. Check your computer’s clock and sign again.",
+  8: "That is not a signature the registry can check.",
+  9: "Your wallet signed with a different account, or the request was already used. Check which account is active in your wallet and sign again.",
 };
 
 export const treasuryErrors: Record<number, string> = {
@@ -29,6 +32,10 @@ export const treasuryErrors: Record<number, string> = {
   18: "The reference is too long. Use at most 64 characters.",
   19: "That fee budget is not valid.",
   20: "Limits must be more than zero.",
+  21: "No admin change is waiting.",
+  22: "The change has to wait out its delay first.",
+  23: "This account has already objected.",
+  24: "Admin changes can wait at most 30 days.",
 };
 
 export class ContractError extends Error {
@@ -58,6 +65,7 @@ export async function retryRead<T>(read: () => Promise<T>, waitMs = 1000): Promi
 }
 
 export function explain(e: unknown, errors: Record<number, string>): Error {
+  if (e instanceof ContractError) return e; // already explained
   const text = e instanceof Error ? e.message : typeof e === "string" ? e : ((e as { message?: string })?.message ?? JSON.stringify(e));
   const code = Number(/Error\(Contract, #(\d+)\)/.exec(text)?.[1] ?? NaN);
   if (errors[code]) return new ContractError(errors[code], code);

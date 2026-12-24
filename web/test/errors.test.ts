@@ -19,6 +19,12 @@ it("does not repeat a refusal, and gives up after four dropped connections", asy
   expect(calls).toBe(4);
 });
 
+it("explains a refusal once and keeps its code", () => {
+  const once = explain(new Error("HostError: Error(Contract, #9)"), treasuryErrors);
+  expect(explain(once, treasuryErrors)).toBe(once);
+  expect(once).toMatchObject({ code: 9 });
+});
+
 it("explains a contract refusal and a dropped connection", () => {
   expect(explain(new Error("HostError: Error(Contract, #9)"), treasuryErrors).message).toBe(treasuryErrors[9]);
   expect(explain(new TypeError("fetch failed"), treasuryErrors).message).toMatch(/connection to Stellar dropped/);
