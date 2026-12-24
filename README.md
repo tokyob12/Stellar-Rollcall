@@ -18,16 +18,19 @@ People on other chains receive native USDC through Circle CCTP and need no gas t
 
 ## How to run
 
+**In the browser:** https://tokyob12.github.io/Stellar-Rollcall/
+
+**On your machine,** with Node 22.12+:
+
 ```bash
-./scripts/start.sh
+./scripts/start.sh      # then open http://localhost:5199
 ```
 
-Needs Node 22.12+. No wallet, keys or environment variables. Open
-http://localhost:5199 and choose **Run a test payroll**. In about two minutes you
-open a company with its own treasury contract, register three people on three
-chains, approve a payroll, try to steal from it, and watch the money land. Every
-step is a real testnet transaction, and the final balances are read from Base and
-Arbitrum themselves.
+Neither needs a wallet, keys or environment variables. Choose **Run a test payroll**.
+In about two minutes you open a company with its own treasury contract, register three
+people on three chains, approve a payroll, try to steal from it, and watch the money
+land. Every step is a real testnet transaction, and the final balances are read from
+Base and Arbitrum themselves.
 
 With MetaMask in your browser, choose **Play Ben yourself** in step 2: sign his text, and
 his 35 test USDC arrive in your own wallet on Base Sepolia. Signing is free.

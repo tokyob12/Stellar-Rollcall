@@ -24,3 +24,21 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - uses: actions/upload-pages-artifact@v5
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          path: web/dist
+  # The live demo. It goes online only when both jobs above pass.
+  site:
+    needs: [contracts, web]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'tokyob12/Stellar-Rollcall'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5

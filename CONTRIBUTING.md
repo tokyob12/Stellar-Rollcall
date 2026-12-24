@@ -23,6 +23,9 @@ npm --prefix web run build                   # typecheck and bundle
 npm --prefix web run test:testnet            # full flow and a payout to every chain on live testnet, about 4 min
 ```
 
+CI runs all of these but the last. A push to `main` that passes also publishes the
+site at https://tokyob12.github.io/Stellar-Rollcall/.
+
 ## Deploy your own copy
 
 Needs Rust with `wasm32v1-none`, Stellar CLI 30.0.1+ and jq.
