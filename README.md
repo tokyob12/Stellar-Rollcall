@@ -29,8 +29,8 @@ chains, approve a payroll, try to steal from it, and watch the money land. Every
 step is a real testnet transaction, and the final balances are read from Base and
 Arbitrum themselves.
 
-With MetaMask in your browser you can play Ben, one of the three: sign his text, and
-his 35 test USDC arrive in your own wallet on Base Sepolia.
+With MetaMask in your browser, choose **Play Ben yourself** in step 2: sign his text, and
+his 35 test USDC arrive in your own wallet on Base Sepolia. Signing is free.
 
 ## Verified on testnet
 

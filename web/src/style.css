@@ -174,7 +174,9 @@ legend { font-weight: 620; padding: 0; margin-bottom: 0.4rem; }
 .chains i { width: 0.62rem; height: 0.62rem; border-radius: 50%; }
 .chains input:checked + span { border-color: var(--blue); box-shadow: inset 0 0 0 1.5px var(--blue); font-weight: 650; }
 .chains input:focus-visible + span { outline: 3px solid #f2a900; outline-offset: 2px; }
-.file { color: var(--blue); font-weight: 650; text-decoration: underline; cursor: pointer; }
+.file, button.link { color: var(--blue); font-weight: 650; text-decoration: underline; cursor: pointer; }
+button.link { background: none; border: 0; padding: 0; text-underline-offset: 0.18em; text-decoration-thickness: 1px; }
+button.link:hover { background: none; text-decoration-thickness: 2px; }
 .file input { position: absolute; opacity: 0; width: 1px; height: 1px; padding: 0; }
 .file:focus-within { outline: 3px solid #f2a900; outline-offset: 2px; }
 .copy { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; }

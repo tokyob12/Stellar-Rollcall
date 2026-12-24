@@ -72,7 +72,8 @@ export async function findEvmWallets(waitMs = 150): Promise<EvmWallet[]> {
   window.removeEventListener("eip6963:announceProvider", onAnswer);
   const old = (window as unknown as { ethereum?: EvmProvider }).ethereum;
   if (found.size === 0 && old) return [{ name: "your Ethereum wallet", provider: old }];
-  return [...found.values()];
+  const best = (w: EvmWallet) => Number(w.name === "MetaMask"); // the one most people know goes first
+  return [...found.values()].sort((a, b) => best(b) - best(a));
 }
 
 export async function connectEvmWallet({ name, provider }: EvmWallet): Promise<TextSigner> {

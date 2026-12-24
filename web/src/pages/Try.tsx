@@ -34,7 +34,10 @@ export function Try() {
   const [progress, setProgress] = useState<string>();
   const wallets = useEvmWallets();
   const live = useRun(s?.treasury, s?.runId);
-  const step = !s?.treasury ? 1 : !s.registered ? 2 : !s.runId ? 3 : !s.paid ? 4 : 5;
+  // A page that was closed while paying has not saved that it paid. The run knows.
+  const paid = s?.paid || live.run?.status === 2;
+  const step = !s?.treasury ? 1 : !s.registered ? 2 : !s.runId ? 3 : !paid ? 4 : 5;
+  const [wallet, ...otherWallets] = wallets ?? [];
   const bensPay = formatUsdc(PAY.find((p) => p.member === "ben")!.amount);
   const bensText = useMemo(
     () => s && requestText(deployment.registry, { tag: "Set", values: [wishOf(s, "ben")] }, 0, Math.floor(Date.now() / 1000) + 3600),
@@ -94,17 +97,20 @@ export function Try() {
             it costs him nothing.
           </p>
           <pre className="letter">{bensText}</pre>
-          <div className="choices">
-            <Act busy="Three people are signing" run={async () => save(await registerTeam(s!, await asBen()))}>
-              Sign all three
-            </Act>
-            <EvmWallets wallets={wallets ?? []} quiet verb="Play Ben yourself with" use={playBen} />
-          </div>
           <p>
-            {wallets?.length
-              ? `If you play Ben, his ${bensPay} test USDC arrive in your own wallet on Base Sepolia.`
+            {wallet
+              ? `Play Ben yourself: sign it with your own wallet, and his ${bensPay} test USDC arrive there on Base Sepolia. It is free.`
               : `With MetaMask in this browser you could play Ben yourself and get his ${bensPay} test USDC.`}
           </p>
+          {wallets && (
+            <div className="choices">
+              {wallet && <EvmWallets wallets={[wallet]} verb="Play Ben yourself with" use={playBen} />}
+              <EvmWallets wallets={otherWallets} quiet verb="Play Ben yourself with" use={playBen} />
+              <Act quiet={!!wallet} busy="Three people are signing" run={async () => save(await registerTeam(s!, await asBen()))}>
+                Sign all three with test keys
+              </Act>
+            </div>
+          )}
         </>
       ),
       done: <p>Three destinations are in the public registry. Ben’s took one signed text and no Stellar account.</p>,
@@ -253,11 +259,9 @@ export function Try() {
             </div>
           )}
           {s?.cancelled && <p className="ok">Cancelled. The thief has nothing left to wait for.</p>}
-          <p className="actions">
+          {s?.ben.secret && wallet && <p>Ben signed with a test key this time. Start over, and you can play him with {wallet.name}.</p>}
+          <p>
             <a href={`#/treasury/${s?.treasury}`}>Open your treasury</a>
-            <Act quiet busy="Clearing" run={async () => save(undefined)}>
-              Start over with a new company
-            </Act>
           </p>
         </>
       ),
@@ -278,6 +282,11 @@ export function Try() {
             </li>
           ))}
         </ol>
+        {step > 1 && (
+          <button type="button" className="link" onClick={() => save(undefined)}>
+            Start over with a new company
+          </button>
+        )}
       </div>
       <div className="aside">
         {live.run ? <RunSheet run={live.run} deliveries={live.deliveries} /> : <Draft s={s} />}

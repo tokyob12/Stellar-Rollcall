@@ -73,8 +73,9 @@ describe("wallets in the browser", () => {
     vi.stubGlobal("window", page);
     announce(page, "One", "data:image/png;base64,AA");
     announce(page, "Two", "https://tracker.example/icon.png");
+    announce(page, "MetaMask", "data:image/png;base64,BB");
     const found = await findEvmWallets(1);
-    expect(found.map((w) => [w.name, w.icon])).toEqual([["One", "data:image/png;base64,AA"], ["Two", undefined]]);
+    expect(found.map((w) => [w.name, w.icon])).toEqual([["MetaMask", "data:image/png;base64,BB"], ["One", "data:image/png;base64,AA"], ["Two", undefined]]);
   });
   it("falls back to window.ethereum, and finds nothing in a browser without wallets", async () => {
     vi.stubGlobal("window", new EventTarget());
