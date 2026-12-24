@@ -627,6 +627,7 @@ dependencies = [
  "elliptic-curve",
  "rfc6979",
  "signature 2.2.0",
+ "spki 0.7.3",
 ]
 
 [[package]]
@@ -684,6 +685,7 @@ dependencies = [
  "ff",
  "generic-array",
  "group",
+ "pkcs8 0.10.2",
  "rand_core",
  "sec1",
  "subtle",
@@ -1113,7 +1115,9 @@ dependencies = [
  "cfg-if",
  "ecdsa",
  "elliptic-curve",
+ "once_cell",
  "sha2",
+ "signature 2.2.0",
 ]
 
 [[package]]
@@ -1418,6 +1422,7 @@ dependencies = [
 name = "registry"
 version = "0.0.0"
 dependencies = [
+ "k256",
  "soroban-sdk",
 ]
 
@@ -1490,6 +1495,7 @@ dependencies = [
  "base16ct",
  "der 0.7.10",
  "generic-array",
+ "pkcs8 0.10.2",
  "subtle",
  "zeroize",
 ]
@@ -2024,6 +2030,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 name = "treasury"
 version = "0.0.0"
 dependencies = [
+ "k256",
  "registry",
  "soroban-sdk",
 ]

@@ -13,7 +13,12 @@
 //! If a recipient's destination changed after approval, that line is held
 //! instead of paid: money only goes where the approvers saw it would.
 //!
-//! Every outflow goes through a run. There is no other way to move funds.
+//! Every outflow goes through a run. There is no other way to move funds. The
+//! admin cannot pay anyone, but could install code that does, so everything the
+//! admin changes waits in public first, and the approvers can stop it.
+//!
+//! Nothing here extends storage lifetimes: the network archives what nobody
+//! used for a while and restores it with the next call that needs it.
 #![no_std]
 
 use soroban_sdk::{
@@ -29,17 +34,23 @@ pub const FINALITY_STANDARD: u32 = 2000;
 pub const STELLAR_DOMAIN: u32 = 27;
 /// Most lines in one run. Execution can be split across transactions.
 pub const MAX_LINES: u32 = 40;
+pub const HOUR_SECS: u64 = 3_600;
+pub const DAY_SECS: u64 = 24 * HOUR_SECS;
 /// A run that has not started executing expires after this long.
-pub const RUN_TTL_SECS: u64 = 7 * 86_400;
-/// The rolling window for the daily limit.
-pub const DAY_SECS: u64 = 86_400;
+pub const RUN_TTL_SECS: u64 = 7 * DAY_SECS;
+/// Longest wait an admin change can be given.
+pub const MAX_ADMIN_DELAY_SECS: u64 = 30 * DAY_SECS;
 const MAX_REFERENCE_LEN: u32 = 64;
 
-const DAY_IN_LEDGERS: u32 = 17_280;
-const TTL_THRESHOLD: u32 = 30 * DAY_IN_LEDGERS;
-const TTL_EXTEND_TO: u32 = 120 * DAY_IN_LEDGERS;
+/// Same shape as the Registry's `Person`, so values pass between them.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Person {
+    Stellar(Address),
+    Evm(BytesN<20>),
+}
 
-/// Same shape as the Registry's `Destination`, so values pass between them.
+/// Same shape as the Registry's `Destination`.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Destination {
@@ -49,7 +60,7 @@ pub enum Destination {
 
 #[contractclient(name = "RegistryClient")]
 pub trait RegistryInterface {
-    fn destination(env: Env, owner: Address) -> Option<Destination>;
+    fn destination(env: Env, person: Person) -> Option<Destination>;
 }
 
 /// The part of Circle's TokenMessengerMinter on Stellar that Rollcall calls.
@@ -73,7 +84,8 @@ pub trait TokenMessengerMinter {
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Config {
-    /// Changes settings and approvers. Cannot move funds. Use a multisig.
+    /// Can change what is in `AdminChange`, after `admin_delay_secs` and unless
+    /// the approvers object. Cannot pay anyone.
     pub admin: Address,
     pub usdc: Address,
     pub token_messenger_minter: Address,
@@ -82,15 +94,44 @@ pub struct Config {
     pub threshold: u32,
     /// Largest cost of one run (amounts plus CCTP fee budgets), 7 decimals.
     pub max_per_run: i128,
-    /// Largest total cost of runs started in any 24-hour window, 7 decimals.
+    /// Largest total cost of the runs started in any 24 hours, 7 decimals.
     pub daily_limit: i128,
+    /// How long an admin change waits in public before it can be applied.
+    pub admin_delay_secs: u64,
+}
+
+/// Everything the admin can change.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AdminChange {
+    /// Hands over the admin role.
+    Admin(Address),
+    /// The approvers, and how many of them a run needs.
+    Approvers(Vec<Address>, u32),
+    /// `max_per_run` and `daily_limit`.
+    Limits(i128, i128),
+    /// Enables a CCTP domain with a fee budget per transfer in 7-decimal USDC,
+    /// or disables it with -1.
+    DomainFee(u32, i128),
+    /// New contract code.
+    Upgrade(BytesN<32>),
+}
+
+/// An admin change that waits.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingChange {
+    pub change: AdminChange,
+    pub effective_at: u64,
+    /// Approvers who object. Enough of them drop the change.
+    pub objections: Vec<Address>,
 }
 
 /// The input to `propose`: who gets paid and how much, in 7-decimal USDC.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Payment {
-    pub recipient: Address,
+    pub recipient: Person,
     pub amount: i128,
 }
 
@@ -98,7 +139,7 @@ pub struct Payment {
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Line {
-    pub recipient: Address,
+    pub recipient: Person,
     pub amount: i128,
     pub destination: Destination,
     /// The CCTP fee budget added on top of `amount`. 0 for Stellar lines.
@@ -144,13 +185,8 @@ pub struct Run {
     pub fees: i128,
     pub created_at: u64,
     pub expires_at: u64,
-}
-
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SpendWindow {
-    pub start: u64,
-    pub spent: i128,
+    /// When the first line was executed, or 0.
+    pub started_at: u64,
 }
 
 #[contracttype]
@@ -158,9 +194,11 @@ enum DataKey {
     Config,
     Paused,
     NextRunId,
-    Window,
+    /// What the runs of the last day cost, by the hour they started in.
+    Costs,
     DomainFee(u32),
     Run(u64),
+    PendingChange,
 }
 
 #[contracterror]
@@ -187,6 +225,10 @@ pub enum Error {
     ReferenceTooLong = 18,
     InvalidFee = 19,
     InvalidLimits = 20,
+    NoPendingChange = 21,
+    ChangeNotReady = 22,
+    AlreadyObjected = 23,
+    InvalidDelay = 24,
 }
 
 #[contractevent(topics = ["run_proposed"])]
@@ -220,7 +262,7 @@ pub struct LinePaid {
     #[topic]
     pub run_id: u64,
     #[topic]
-    pub recipient: Address,
+    pub recipient: Person,
     pub index: u32,
     pub destination: Destination,
     pub amount: i128,
@@ -232,7 +274,7 @@ pub struct LineHeld {
     #[topic]
     pub run_id: u64,
     #[topic]
-    pub recipient: Address,
+    pub recipient: Person,
     pub index: u32,
     pub approved_destination: Destination,
     pub amount: i128,
@@ -243,7 +285,7 @@ pub struct LineFailed {
     #[topic]
     pub run_id: u64,
     #[topic]
-    pub recipient: Address,
+    pub recipient: Person,
     pub index: u32,
     pub destination: Destination,
     pub amount: i128,
@@ -258,16 +300,22 @@ pub struct RunDone {
     pub failed: u32,
 }
 
-#[contractevent(topics = ["config_changed"])]
-pub struct ConfigChanged {
-    pub config: Config,
+#[contractevent(topics = ["admin_change_requested"])]
+pub struct AdminChangeRequested {
+    pub change: AdminChange,
+    pub effective_at: u64,
 }
 
-#[contractevent(topics = ["domain_fee_set"])]
-pub struct DomainFeeSet {
-    #[topic]
-    pub domain: u32,
-    pub fee: i128,
+#[contractevent(topics = ["admin_change_applied"])]
+pub struct AdminChangeApplied {
+    pub change: AdminChange,
+}
+
+/// The admin withdrew it, or enough approvers objected.
+#[contractevent(topics = ["admin_change_dropped"])]
+pub struct AdminChangeDropped {
+    pub change: AdminChange,
+    pub objections: u32,
 }
 
 #[contractevent(topics = ["paused"])]
@@ -282,7 +330,7 @@ pub struct Treasury;
 #[contractimpl]
 impl Treasury {
     /// `domain_fees` enables CCTP destinations: domain to fee budget per
-    /// transfer, in 7-decimal USDC. See `set_domain_fee`.
+    /// transfer, in 7-decimal USDC.
     pub fn __constructor(
         env: Env,
         config: Config,
@@ -290,10 +338,8 @@ impl Treasury {
     ) -> Result<(), Error> {
         check_config(&config)?;
         for (domain, fee) in domain_fees.iter() {
-            if fee < 0 {
-                return Err(Error::InvalidFee);
-            }
-            store_domain_fee(&env, domain, fee)?;
+            check_domain_fee(domain, fee)?;
+            store_domain_fee(&env, domain, fee);
         }
         env.storage().instance().set(&DataKey::Config, &config);
         env.storage().instance().set(&DataKey::NextRunId, &1u64);
@@ -386,6 +432,7 @@ impl Treasury {
             fees,
             created_at: now,
             expires_at: now + RUN_TTL_SECS,
+            started_at: 0,
         };
         save_run(&env, run_id, &run);
         RunProposed {
@@ -429,15 +476,17 @@ impl Treasury {
         Ok(approvals)
     }
 
-    /// Cancels a run that has not started. Any approver can cancel.
+    /// Cancels a run, or what is left of one that has started. Any approver can.
     pub fn cancel(env: Env, approver: Address, run_id: u64) -> Result<(), Error> {
         approver.require_auth();
         if !config(&env).approvers.contains(&approver) {
             return Err(Error::NotApprover);
         }
         let mut run = load_run(&env, run_id)?;
-        if run.status != RunStatus::Proposed {
-            return Err(Error::WrongStatus);
+        match run.status {
+            RunStatus::Proposed => {}
+            RunStatus::Executing => refund(&env, &run, cost_left(&run)),
+            _ => return Err(Error::WrongStatus),
         }
         run.status = RunStatus::Cancelled;
         save_run(&env, run_id, &run);
@@ -473,14 +522,17 @@ impl Treasury {
                 if cost > cfg.max_per_run {
                     return Err(Error::OverRunLimit);
                 }
-                charge_window(&env, &cfg, cost)?;
-                if usdc.balance(&this) < cost {
-                    return Err(Error::InsufficientFunds);
-                }
+                charge(&env, &cfg, cost)?;
                 run.status = RunStatus::Executing;
+                run.started_at = env.ledger().timestamp();
             }
             RunStatus::Executing => {}
             _ => return Err(Error::WrongStatus),
+        }
+        // Without the money for every line left, the run waits. Nobody's line
+        // should fail because another run was paid first.
+        if usdc.balance(&this) < cost_left(&run) {
+            return Err(Error::InsufficientFunds);
         }
 
         let registry = RegistryClient::new(&env, &cfg.registry);
@@ -497,7 +549,7 @@ impl Treasury {
             let now_dest = registry.destination(&line.recipient);
             if now_dest.as_ref() != Some(&line.destination) {
                 run.line_status.set(i, LineStatus::Held);
-                refund_window(&env, line.amount + line.fee);
+                refund(&env, &run, line.amount + line.fee);
                 LineHeld {
                     run_id,
                     recipient: line.recipient.clone(),
@@ -542,7 +594,7 @@ impl Treasury {
             };
             if !ok {
                 run.line_status.set(i, LineStatus::Failed);
-                refund_window(&env, line.amount + line.fee);
+                refund(&env, &run, line.amount + line.fee);
                 LineFailed {
                     run_id,
                     recipient: line.recipient.clone(),
@@ -592,7 +644,8 @@ impl Treasury {
 
     // ----- safety -----
 
-    /// Any approver can stop all execution at once.
+    /// Any approver can stop all execution at once. The admin cannot, so that
+    /// a stolen admin key cannot freeze the money either.
     pub fn pause(env: Env, approver: Address) -> Result<(), Error> {
         approver.require_auth();
         if !config(&env).approvers.contains(&approver) {
@@ -621,37 +674,83 @@ impl Treasury {
 
     // ----- admin -----
 
-    pub fn set_approvers(env: Env, approvers: Vec<Address>, threshold: u32) -> Result<(), Error> {
-        let mut cfg = config(&env);
+    /// The admin announces a change. It can be applied after the delay. A new
+    /// request replaces the one before it and starts the delay again.
+    pub fn request_change(env: Env, change: AdminChange) -> Result<u64, Error> {
+        let cfg = config(&env);
         cfg.admin.require_auth();
-        cfg.approvers = approvers;
-        cfg.threshold = threshold;
-        check_config(&cfg)?;
-        save_config(&env, &cfg);
+        after_change(&cfg, &change)?;
+        let effective_at = env.ledger().timestamp() + cfg.admin_delay_secs;
+        env.storage().instance().set(
+            &DataKey::PendingChange,
+            &PendingChange {
+                change: change.clone(),
+                effective_at,
+                objections: Vec::new(&env),
+            },
+        );
+        AdminChangeRequested {
+            change,
+            effective_at,
+        }
+        .publish(&env);
+        Ok(effective_at)
+    }
+
+    /// An approver objects to the pending change. Enough objections drop it, see
+    /// `objections_needed`. Returns how many there are.
+    pub fn object(env: Env, approver: Address) -> Result<u32, Error> {
+        approver.require_auth();
+        let cfg = config(&env);
+        if !cfg.approvers.contains(&approver) {
+            return Err(Error::NotApprover);
+        }
+        let mut pending = pending_change(&env).ok_or(Error::NoPendingChange)?;
+        if pending.objections.contains(&approver) {
+            return Err(Error::AlreadyObjected);
+        }
+        pending.objections.push_back(approver);
+        let objections = pending.objections.len();
+        if objections >= objections_needed(&cfg) {
+            drop_change(&env, pending);
+        } else {
+            env.storage()
+                .instance()
+                .set(&DataKey::PendingChange, &pending);
+        }
+        Ok(objections)
+    }
+
+    /// The admin takes a pending change back.
+    pub fn withdraw_change(env: Env) -> Result<(), Error> {
+        config(&env).admin.require_auth();
+        let pending = pending_change(&env).ok_or(Error::NoPendingChange)?;
+        drop_change(&env, pending);
         Ok(())
     }
 
-    pub fn set_limits(env: Env, max_per_run: i128, daily_limit: i128) -> Result<(), Error> {
-        let mut cfg = config(&env);
-        cfg.admin.require_auth();
-        cfg.max_per_run = max_per_run;
-        cfg.daily_limit = daily_limit;
-        check_config(&cfg)?;
-        save_config(&env, &cfg);
+    /// Applies the pending change once its delay is over. Anyone can call this.
+    pub fn apply_change(env: Env) -> Result<(), Error> {
+        let PendingChange {
+            change,
+            effective_at,
+            ..
+        } = pending_change(&env).ok_or(Error::NoPendingChange)?;
+        if env.ledger().timestamp() < effective_at {
+            return Err(Error::ChangeNotReady);
+        }
+        let cfg = after_change(&config(&env), &change)?;
+        env.storage().instance().set(&DataKey::Config, &cfg);
+        env.storage().instance().remove(&DataKey::PendingChange);
+        match &change {
+            AdminChange::DomainFee(domain, fee) => store_domain_fee(&env, *domain, *fee),
+            AdminChange::Upgrade(wasm_hash) => env
+                .deployer()
+                .update_current_contract(soroban_sdk::ContractExecutable::Wasm(wasm_hash.clone())),
+            _ => {}
+        }
+        AdminChangeApplied { change }.publish(&env);
         Ok(())
-    }
-
-    /// Enables a CCTP destination domain with a per-transfer fee budget in
-    /// 7-decimal USDC, or disables it with `fee` = -1.
-    pub fn set_domain_fee(env: Env, domain: u32, fee: i128) -> Result<(), Error> {
-        config(&env).admin.require_auth();
-        store_domain_fee(&env, domain, fee)
-    }
-
-    pub fn upgrade(env: Env, wasm_hash: BytesN<32>) {
-        config(&env).admin.require_auth();
-        env.deployer()
-            .update_current_contract(soroban_sdk::ContractExecutable::Wasm(wasm_hash));
     }
 
     // ----- views -----
@@ -680,25 +779,60 @@ impl Treasury {
         is_paused(&env)
     }
 
-    /// Spending in the current 24-hour window.
-    pub fn spend_window(env: Env) -> SpendWindow {
-        current_window(&env)
+    /// The admin change that waits, if any.
+    pub fn pending_change(env: Env) -> Option<PendingChange> {
+        pending_change(&env)
+    }
+
+    /// What counts against `daily_limit` right now.
+    pub fn spent_last_day(env: Env) -> i128 {
+        total(&recent_costs(&env))
     }
 }
 
 fn config(env: &Env) -> Config {
-    env.storage()
-        .instance()
-        .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
     env.storage().instance().get(&DataKey::Config).unwrap()
 }
 
-fn save_config(env: &Env, cfg: &Config) {
-    env.storage().instance().set(&DataKey::Config, cfg);
-    ConfigChanged {
-        config: cfg.clone(),
+fn pending_change(env: &Env) -> Option<PendingChange> {
+    env.storage().instance().get(&DataKey::PendingChange)
+}
+
+/// As many approvers as can approve a run, or as can keep one from ever being
+/// approved, whichever is fewer. So whoever holds the admin key still needs the
+/// approver keys that paying takes: with fewer, the other approvers can object.
+fn objections_needed(cfg: &Config) -> u32 {
+    cfg.threshold.min(cfg.approvers.len() - cfg.threshold + 1)
+}
+
+fn drop_change(env: &Env, pending: PendingChange) {
+    env.storage().instance().remove(&DataKey::PendingChange);
+    AdminChangeDropped {
+        change: pending.change,
+        objections: pending.objections.len(),
     }
     .publish(env);
+}
+
+/// The settings as they would be after `change`, if it is a valid one.
+fn after_change(cfg: &Config, change: &AdminChange) -> Result<Config, Error> {
+    let mut next = cfg.clone();
+    match change {
+        AdminChange::Admin(admin) => next.admin = admin.clone(),
+        AdminChange::Approvers(approvers, threshold) => {
+            next.approvers = approvers.clone();
+            next.threshold = *threshold;
+        }
+        AdminChange::Limits(max_per_run, daily_limit) => {
+            next.max_per_run = *max_per_run;
+            next.daily_limit = *daily_limit;
+        }
+        AdminChange::DomainFee(_, -1) => {}
+        AdminChange::DomainFee(domain, fee) => check_domain_fee(*domain, *fee)?,
+        AdminChange::Upgrade(_) => {}
+    }
+    check_config(&next)?;
+    Ok(next)
 }
 
 fn check_config(cfg: &Config) -> Result<(), Error> {
@@ -716,21 +850,28 @@ fn check_config(cfg: &Config) -> Result<(), Error> {
     if cfg.max_per_run <= 0 || cfg.daily_limit <= 0 {
         return Err(Error::InvalidLimits);
     }
+    if cfg.admin_delay_secs > MAX_ADMIN_DELAY_SECS {
+        return Err(Error::InvalidDelay);
+    }
     Ok(())
 }
 
-fn store_domain_fee(env: &Env, domain: u32, fee: i128) -> Result<(), Error> {
-    if domain == STELLAR_DOMAIN || fee < -1 || (fee >= 0 && fee % 10 != 0) {
+/// CCTP carries 6 decimals, so the last of Stellar's 7 must be zero.
+fn check_domain_fee(domain: u32, fee: i128) -> Result<(), Error> {
+    if domain == STELLAR_DOMAIN || fee < 0 || fee % 10 != 0 {
         return Err(Error::InvalidFee);
     }
+    Ok(())
+}
+
+/// A fee of -1 disables the domain.
+fn store_domain_fee(env: &Env, domain: u32, fee: i128) {
     let key = DataKey::DomainFee(domain);
     if fee == -1 {
         env.storage().instance().remove(&key);
     } else {
         env.storage().instance().set(&key, &fee);
     }
-    DomainFeeSet { domain, fee }.publish(env);
-    Ok(())
 }
 
 fn domain_fee(env: &Env, domain: u32) -> Option<i128> {
@@ -761,44 +902,60 @@ fn load_run(env: &Env, run_id: u64) -> Result<Run, Error> {
 }
 
 fn save_run(env: &Env, run_id: u64, run: &Run) {
-    let key = DataKey::Run(run_id);
-    env.storage().persistent().set(&key, run);
-    env.storage()
-        .persistent()
-        .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+    env.storage().persistent().set(&DataKey::Run(run_id), run);
 }
 
-fn current_window(env: &Env) -> SpendWindow {
-    let now = env.ledger().timestamp();
-    match env
-        .storage()
-        .instance()
-        .get::<_, SpendWindow>(&DataKey::Window)
-    {
-        Some(w) if now < w.start + DAY_SECS => w,
-        _ => SpendWindow {
-            start: now,
-            spent: 0,
-        },
+/// What the lines still to be executed cost, fee budgets included.
+fn cost_left(run: &Run) -> i128 {
+    run.lines
+        .slice(run.next_line..)
+        .iter()
+        .map(|l| l.amount + l.fee)
+        .sum()
+}
+
+/// The costs that count against the daily limit now, by hour. Hours count whole,
+/// so this looks back between 24 and 25 hours, never less.
+fn recent_costs(env: &Env) -> Map<u64, i128> {
+    let oldest = (env.ledger().timestamp() / HOUR_SECS).saturating_sub(DAY_SECS / HOUR_SECS);
+    let mut recent = Map::new(env);
+    let stored: Option<Map<u64, i128>> = env.storage().instance().get(&DataKey::Costs);
+    if let Some(stored) = stored {
+        for (hour, cost) in stored.iter().filter(|(hour, _)| *hour >= oldest) {
+            recent.set(hour, cost);
+        }
     }
+    recent
 }
 
-fn charge_window(env: &Env, cfg: &Config, cost: i128) -> Result<(), Error> {
-    let mut w = current_window(env);
-    if w.spent + cost > cfg.daily_limit {
+fn total(costs: &Map<u64, i128>) -> i128 {
+    costs.values().iter().sum()
+}
+
+/// Counts a run that starts now against the daily limit.
+fn charge(env: &Env, cfg: &Config, cost: i128) -> Result<(), Error> {
+    let mut costs = recent_costs(env);
+    if total(&costs) + cost > cfg.daily_limit {
         return Err(Error::OverDailyLimit);
     }
-    w.spent += cost;
-    env.storage().instance().set(&DataKey::Window, &w);
+    let hour = env.ledger().timestamp() / HOUR_SECS;
+    costs.set(hour, costs.get(hour).unwrap_or(0) + cost);
+    env.storage().instance().set(&DataKey::Costs, &costs);
     Ok(())
 }
 
-fn refund_window(env: &Env, amount: i128) {
-    let mut w = current_window(env);
-    w.spent = (w.spent - amount).max(0);
-    env.storage().instance().set(&DataKey::Window, &w);
+/// Takes what was not paid off the hour the run was charged to. If that was more
+/// than a day ago it no longer counts, and there is nothing to give back.
+fn refund(env: &Env, run: &Run, amount: i128) {
+    let mut costs = recent_costs(env);
+    let hour = run.started_at / HOUR_SECS;
+    if let Some(cost) = costs.get(hour) {
+        costs.set(hour, cost - amount);
+        env.storage().instance().set(&DataKey::Costs, &costs);
+    }
 }
 
 #[cfg(test)]
 mod cctp_testutils;
+#[cfg(test)]
 mod test;

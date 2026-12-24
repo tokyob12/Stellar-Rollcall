@@ -1,0 +1,10 @@
+Rollcall payout request
+
+Pay me at: 0x6aeaec0c0cc647d7c192db028d039d02cda509f7
+On: Base (CCTP domain 6)
+
+Signing this is free and moves no money.
+
+Registry: CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA
+Request number: 0
+Valid until: 2026-12-24 18:30:00 UTC

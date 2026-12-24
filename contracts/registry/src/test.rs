@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 use super::*;
 use soroban_sdk::testutils::{Address as _, Ledger, MockAuth, MockAuthInvoke};
 use soroban_sdk::{IntoVal, String};
@@ -15,6 +13,11 @@ fn setup() -> (Env, RegistryClient<'static>) {
     let id = env.register(Registry, (COOLDOWN,));
     let client = RegistryClient::new(&env, &id);
     (env, client)
+}
+
+/// The registry's name for a Stellar account.
+fn acc(a: &Address) -> Person {
+    Person::Stellar(a.clone())
 }
 
 fn stellar(env: &Env, s: &str) -> Destination {
@@ -33,11 +36,11 @@ fn first_destination_takes_effect_immediately() {
     let (env, r) = setup();
     env.mock_all_auths();
     let owner = Address::generate(&env);
-    assert_eq!(r.destination(&owner), None);
+    assert_eq!(r.destination(&acc(&owner)), None);
 
     r.set_destination(&owner, &base(&env, 1));
-    assert_eq!(r.destination(&owner), Some(base(&env, 1)));
-    assert_eq!(r.pending(&owner), None);
+    assert_eq!(r.destination(&acc(&owner)), Some(base(&env, 1)));
+    assert_eq!(r.pending(&acc(&owner)), None);
 }
 
 #[test]
@@ -49,18 +52,18 @@ fn change_waits_for_cooldown() {
 
     r.set_destination(&owner, &stellar(&env, G_ADDR));
     // Still the old destination during the cooldown.
-    assert_eq!(r.destination(&owner), Some(base(&env, 1)));
+    assert_eq!(r.destination(&acc(&owner)), Some(base(&env, 1)));
     assert_eq!(
-        r.pending(&owner).unwrap().effective_at,
+        r.pending(&acc(&owner)).unwrap().effective_at,
         1_000_000 + COOLDOWN
     );
 
     env.ledger().set_timestamp(1_000_000 + COOLDOWN - 1);
-    assert_eq!(r.destination(&owner), Some(base(&env, 1)));
+    assert_eq!(r.destination(&acc(&owner)), Some(base(&env, 1)));
 
     env.ledger().set_timestamp(1_000_000 + COOLDOWN);
-    assert_eq!(r.destination(&owner), Some(stellar(&env, G_ADDR)));
-    assert_eq!(r.pending(&owner), None);
+    assert_eq!(r.destination(&acc(&owner)), Some(stellar(&env, G_ADDR)));
+    assert_eq!(r.pending(&acc(&owner)), None);
 }
 
 #[test]
@@ -73,7 +76,7 @@ fn owner_can_cancel_a_pending_change() {
     r.cancel_change(&owner);
 
     env.ledger().set_timestamp(1_000_000 + 10 * COOLDOWN);
-    assert_eq!(r.destination(&owner), Some(base(&env, 1)));
+    assert_eq!(r.destination(&acc(&owner)), Some(base(&env, 1)));
 }
 
 #[test]
@@ -84,7 +87,7 @@ fn setting_the_current_destination_again_cancels_the_change() {
     r.set_destination(&owner, &base(&env, 1));
     r.set_destination(&owner, &base(&env, 2));
     r.set_destination(&owner, &base(&env, 1));
-    assert_eq!(r.pending(&owner), None);
+    assert_eq!(r.pending(&acc(&owner)), None);
 }
 
 #[test]
@@ -97,10 +100,10 @@ fn a_second_change_restarts_the_cooldown() {
     env.ledger().set_timestamp(1_000_000 + COOLDOWN / 2);
     r.set_destination(&owner, &base(&env, 3));
     env.ledger().set_timestamp(1_000_000 + COOLDOWN);
-    assert_eq!(r.destination(&owner), Some(base(&env, 1)));
+    assert_eq!(r.destination(&acc(&owner)), Some(base(&env, 1)));
     env.ledger()
         .set_timestamp(1_000_000 + COOLDOWN / 2 + COOLDOWN);
-    assert_eq!(r.destination(&owner), Some(base(&env, 3)));
+    assert_eq!(r.destination(&acc(&owner)), Some(base(&env, 3)));
 }
 
 #[test]
@@ -113,8 +116,8 @@ fn a_matured_change_is_settled_before_the_next_one() {
     env.ledger().set_timestamp(1_000_000 + COOLDOWN);
     // base(2) is now current; asking for base(3) starts a new cooldown from base(2).
     r.set_destination(&owner, &base(&env, 3));
-    assert_eq!(r.destination(&owner), Some(base(&env, 2)));
-    assert_eq!(r.pending(&owner).unwrap().destination, base(&env, 3));
+    assert_eq!(r.destination(&acc(&owner)), Some(base(&env, 2)));
+    assert_eq!(r.pending(&acc(&owner)).unwrap().destination, base(&env, 3));
 }
 
 #[test]
@@ -125,7 +128,7 @@ fn accepts_g_and_m_addresses() {
     let b = Address::generate(&env);
     r.set_destination(&a, &stellar(&env, G_ADDR_2));
     r.set_destination(&b, &stellar(&env, M_ADDR));
-    assert_eq!(r.destination(&b), Some(stellar(&env, M_ADDR)));
+    assert_eq!(r.destination(&acc(&b)), Some(stellar(&env, M_ADDR)));
 }
 
 #[test]
@@ -135,7 +138,10 @@ fn accepts_c_and_w_addresses() {
     let contract = r.address.to_string();
     let a = Address::generate(&env);
     r.set_destination(&a, &Destination::Stellar(contract.clone()));
-    assert_eq!(r.destination(&a), Some(Destination::Stellar(contract)));
+    assert_eq!(
+        r.destination(&acc(&a)),
+        Some(Destination::Stellar(contract))
+    );
 }
 
 #[test]
@@ -209,7 +215,7 @@ fn only_the_owner_can_set_a_destination() {
         }])
         .try_set_destination(&owner, &dest);
     assert!(res.is_err());
-    assert_eq!(r.destination(&owner), None);
+    assert_eq!(r.destination(&acc(&owner)), None);
 
     // With the owner's own signature it works.
     r.mock_auths(&[MockAuth {
@@ -222,7 +228,7 @@ fn only_the_owner_can_set_a_destination() {
         },
     }])
     .set_destination(&owner, &dest);
-    assert_eq!(r.destination(&owner), Some(dest));
+    assert_eq!(r.destination(&acc(&owner)), Some(dest));
 }
 
 #[test]
@@ -235,7 +241,7 @@ fn remove_and_errors_for_unknown_owner() {
     r.set_destination(&owner, &base(&env, 1));
     assert_eq!(r.try_cancel_change(&owner), Err(Ok(Error::NoPendingChange)));
     r.remove(&owner);
-    assert_eq!(r.destination(&owner), None);
+    assert_eq!(r.destination(&acc(&owner)), None);
 }
 
 #[test]
@@ -254,9 +260,9 @@ fn delete_then_register_still_waits_for_the_cooldown() {
     r.set_destination(&owner, &base(&env, 1));
     r.remove(&owner);
     r.set_destination(&owner, &base(&env, 66));
-    assert_eq!(r.destination(&owner), None);
+    assert_eq!(r.destination(&acc(&owner)), None);
     assert_eq!(
-        r.pending(&owner).unwrap().effective_at,
+        r.pending(&acc(&owner)).unwrap().effective_at,
         1_000_000 + COOLDOWN
     );
 
@@ -264,19 +270,43 @@ fn delete_then_register_still_waits_for_the_cooldown() {
     env.ledger().set_timestamp(1_000_000 + COOLDOWN - 1);
     r.set_destination(&owner, &base(&env, 66));
     env.ledger().set_timestamp(1_000_000 + COOLDOWN);
-    assert_eq!(r.destination(&owner), None);
+    assert_eq!(r.destination(&acc(&owner)), None);
 
     // The owner can cancel it, and cancelling does not reset the history.
     r.cancel_change(&owner);
     r.set_destination(&owner, &base(&env, 2));
-    assert_eq!(r.destination(&owner), None);
+    assert_eq!(r.destination(&acc(&owner)), None);
     env.ledger().set_timestamp(1_000_000 + 2 * COOLDOWN);
-    assert_eq!(r.destination(&owner), Some(base(&env, 2)));
+    assert_eq!(r.destination(&acc(&owner)), Some(base(&env, 2)));
 
     // Once settled, changes behave as usual, and a second delete waits again.
     r.set_destination(&owner, &base(&env, 3));
-    assert_eq!(r.destination(&owner), Some(base(&env, 2)));
+    assert_eq!(r.destination(&acc(&owner)), Some(base(&env, 2)));
     r.remove(&owner);
     r.set_destination(&owner, &base(&env, 3));
-    assert_eq!(r.destination(&owner), None);
+    assert_eq!(r.destination(&acc(&owner)), None);
+}
+
+/// Entries nobody touches are archived. If the network let a call treat them as
+/// missing, a thief could wait for that and register as if for the first time.
+#[test]
+fn an_archived_entry_still_counts() {
+    let (env, r) = setup();
+    env.mock_all_auths();
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    r.set_destination(&alice, &stellar(&env, G_ADDR));
+    r.set_destination(&bob, &stellar(&env, G_ADDR));
+    r.remove(&bob);
+
+    // Past the lifetime of everything written so far.
+    let ledger = env.ledger().sequence();
+    env.ledger().set_sequence_number(ledger + 4_000_000);
+
+    assert_eq!(r.destination(&acc(&alice)), Some(stellar(&env, G_ADDR)));
+    r.set_destination(&alice, &base(&env, 66));
+    r.set_destination(&bob, &base(&env, 66));
+    assert_eq!(r.destination(&acc(&alice)), Some(stellar(&env, G_ADDR)));
+    assert_eq!(r.destination(&acc(&bob)), None);
+    assert!(r.pending(&acc(&bob)).is_some());
 }
