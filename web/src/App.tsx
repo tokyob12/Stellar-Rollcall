@@ -51,9 +51,9 @@ export function App() {
         {page === "try" && <Try />}
         {page === "join" && <Join />}
         {page === "new" && <NewTreasury />}
-        {page === "treasury" && a && <TreasuryPage id={a} />}
+        {page === "treasury" && <TreasuryPage id={a ?? deployment.treasury} />}
         {page === "run" && a && b && <RunPage treasury={a} runId={Number(b)} />}
-        {page && !["try", "join", "new", "treasury", "run"].includes(page) && (
+        {page && !["try", "join", "new", "treasury"].includes(page) && !(page === "run" && b) && (
           <div className="page">
             <h1>There is nothing at this address</h1>
             <p>
