@@ -171,7 +171,8 @@ npm --prefix web run test:testnet     # the whole flow, thefts included, and a p
 Two of the contract tests play random histories. In 2,400 random steps no destination
 came into force before its cooldown, and 50 random payrolls with trouble in the middle
 lost no money and sent none anywhere but where the approvers saw. The Ethereum
-signature check is tested against a signature made by viem.
+signature check is tested against a signature made by viem. The guided demo, with the
+theft and its cancellation, has also been done by hand with the MetaMask extension.
 
 To deploy your own contracts (Rust with `wasm32v1-none`, Stellar CLI 30.0.1+, jq):
 
@@ -185,9 +186,9 @@ To deploy your own contracts (Rust with `wasm32v1-none`, Stellar CLI 30.0.1+, jq
 - Testnet only, not audited.
 - The test company's keys are made in the browser and kept in its local storage.
   They are throwaway testnet keys.
-- Wallets have been tested with simulated ones, not yet end to end with a real
-  extension. Stellar wallets connect through Stellar Wallets Kit, Ethereum wallets
-  through EIP-6963.
+- Of the real wallet extensions, only MetaMask has been tested end to end. Other
+  Ethereum wallets connect the same way, through EIP-6963. Stellar wallets connect
+  through Stellar Wallets Kit and have been tested with a simulated one.
 - On testnet the app opens a throwaway Stellar account that submits Ethereum
   signatures and pays their fee. On mainnet the employer or a relayer would do that.
 - Smart contract wallets on Ethereum (Safe, for example) cannot sign up, because
