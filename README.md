@@ -2,6 +2,8 @@
 
 **Pay the whole team at once. Everyone picks their own chain.**
 
+[![The home page of Rollcall: a demo payroll that paid people on Stellar, Base and Arbitrum](docs/home.png)](https://tokyob12.github.io/Stellar-Rollcall/)
+
 A company, DAO or grant program keeps its USDC on Stellar. Each person it pays
 signs, once, where they want their money: Stellar, Base, Arbitrum, Ethereum, OP,
 Avalanche, Polygon or Unichain. Finance lists names and amounts, approvers sign,
@@ -78,7 +80,14 @@ email compromise, which cost
 A bank can sometimes recall a transfer. A USDC payment is final.
 
 Rollcall is for whoever pays the same people again and again: remote teams, DAOs
-paying contributors, grant and hackathon programs paying winners.
+paying contributors, grant and hackathon programs paying winners. Payroll in stablecoins
+came to an estimated
+[$40.9 billion from January to September 2026](https://www.deel.com/blog/stablecoin-market-trends/)
+(Allium, quoted by Deel), and in Pantera's 2024 survey USDC made up
+[63% of the salaries paid in crypto](https://panteracapital.com/blockchain-compensation-survey-2024/).
+People do not agree on one chain either. Rise, a payroll company that pays on Arbitrum,
+[also supports](https://www.riseworks.io/blog/q3-2026-stablecoin-trends-report) Ethereum,
+Optimism, Base and Polygon for workers who prefer them.
 
 ## How it works
 
@@ -187,6 +196,8 @@ To deploy your own contracts (Rust with `wasm32v1-none`, Stellar CLI 30.0.1+, jq
 ## What is not done yet
 
 - Testnet only, not audited.
+- Amounts and addresses are public on the ledger, as in any USDC payment. Names stay in
+  the browser.
 - The test company's keys are made in the browser and kept in its local storage.
   They are throwaway testnet keys.
 - Of the real wallet extensions, only MetaMask has been tested end to end. Other
